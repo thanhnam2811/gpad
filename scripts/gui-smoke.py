@@ -46,6 +46,7 @@ def child(binary, output, theme):
     x.XKeysymToKeycode.restype = C.c_uint
     x.XSetInputFocus.argtypes = [C.c_void_p, C.c_ulong, C.c_int, C.c_ulong]
     x.XSync.argtypes = [C.c_void_p, C.c_int]
+    x.XUnmapWindow.argtypes = [C.c_void_p, C.c_ulong]
     x.XCloseDisplay.argtypes = [C.c_void_p]
     xt.XTestFakeKeyEvent.argtypes = [C.c_void_p, C.c_uint, C.c_int, C.c_ulong]
     xt.XTestFakeMotionEvent.argtypes = [C.c_void_p, C.c_int, C.c_int, C.c_int, C.c_ulong]
@@ -167,6 +168,15 @@ func main() {
         subprocess.run([binary, str(forwarded)], check=True, timeout=8)
         time.sleep(0.5)
         results["single_instance_forwarding"] = "PASS (client returned; inspect session)"
+        # A hidden window receives no render frames. Launcher activation must
+        # run from the main-loop dispatch rather than waiting for a frame.
+        x.XUnmapWindow(display, wid)
+        x.XSync(display, 0)
+        wait_for(lambda: window() is None, "private window unmapped")
+        time.sleep(0.5)
+        subprocess.run([binary], check=True, timeout=8)
+        wait_for(window, "launcher activation remaps hidden window", timeout=4)
+        results["hidden_window_activation"] = "PASS (unmap + no-argument IPC + remap)"
         x.XSetInputFocus(display, wid, 2, 0)
         chord("Control_L", "n")
         click(275, 60)

@@ -810,3 +810,78 @@ passed with raw ns/op 125605,120303,146989,132293,130984; B/op
 2003,2004,2003,2004,2003; allocations 58 in every run. The shorter validation
 window includes setup variance; no new speedup or zero-allocation claim is made.
 Build, full tests/race/vet, dependency, metadata, asset and six packaging guards passed.
+
+### ADR-019 — Dispatch launcher activation before rendering (2026-10-23)
+
+Confirmed defect: `cmd/gpad/main.go` previously drained incoming IPC requests only
+inside `ui.View`, and `requestQueue.setWake` only invalidated the window. A hidden
+window does not render, so a second launcher process successfully forwarded its
+activation request and exited while the existing window remained hidden. Socket
+ownership and transport were working; restoring the window depended on the very
+render frame that could not happen until it was restored.
+
+Decision: retain the existing locked request queue and activation-token handling,
+but dispatch draining/opening/restoring through `Window.Update`. Its `postMain`
+callback runs on the native event loop independently of surface frames and then
+requests a redraw. Requests received before window creation still wake when
+`setWake` is installed; shutdown still stops producers and flushes accepted file
+requests before persistence closes. No backend or persistence changes are needed.
+This is a correctness fix, not an algorithmic optimization; alternative search or
+rendering algorithms would not address the dispatch dependency.
+
+Deterministic regression: `scripts/gui-smoke.py` unmaps only its private Xvfb
+window with XUnmapWindow, confirms it is no longer viewable, launches a second
+process with no file arguments, and requires the existing window to become
+viewable within four seconds. The installed clean v0.1.0-rc.1 binary failed at
+that exact assertion (client exited successfully); the patched candidate passed.
+The test also exercises synthetic edit/save, file forwarding, draft recovery after
+SIGKILL and graceful quit. Artifacts reside in `/tmp/gpad-activation-before`,
+`/tmp/gpad-activation-after-dark`, and `/tmp/gpad-activation-after-light` for this
+local run; no real display, clipboard, documents or session were accessed.
+
+Targeted `go test -race ./cmd/gpad ./internal/instance` passed. Existing
+`BenchmarkUI_RenderSteadyFrame` ran with `-benchmem -count=5` on the local i5-7500:
+initial samples 251682, 155568, 136879, 126924, 123226 ns/op, each 2001 B/op and
+58 allocs/op. These overlapped GUI/race work, so an isolated repeat was justified:
+119370, 119485, 119504, 120078, 120112 ns/op, again 2001 B/op and 58 allocs/op.
+The isolated range is approximately 0.6%; the overlapped sample range demonstrates
+host-load variance. No speedup or native presentation-latency claim is made.
+
+Private Xvfb remapping validates the suppressed-frame failure and Linux GTK
+presentation path. It does not establish Mutter's actual Wayland focus policy,
+activation-token acceptance or taskbar grouping on the active desktop. Those
+require user verification after safely restarting the old running process.
+
+Final candidate GUI validation repeated both themes with the actual executable
+basename `gpad` (the initial scratch binary used a different basename, which GTK
+reflects in WM_CLASS). Both passed with WM_CLASS `"gpad", "Gpad"`, matching the
+desktop launcher. Retained evidence is `docs/qa/taskbar-activation-dark.json` and
+`docs/qa/taskbar-activation-light.json`. Tested binary:
+`/tmp/gpad-activation-install/gpad`, SHA256
+`dcb2e23c9c9b9620d2be8355e22e8e6203a7190ee4db48f54ae4eb47e3680cf3`,
+version `0.1.0-dev+taskbar-fix`, base commit `02fe4f1-dirty`, built
+`2026-10-23T03:21:03Z`. This is an explicitly dirty local candidate, not a new
+published release.
+
+
+Final independent review: **APPROVED — Agent-4 QA Gatekeeper** (2026-10-23).
+Reviewed the complete production/test/documentation diff and the vendored native
+loop lifecycle. `Window.Update` posts without blocking socket callbacks; shutdown
+joins producers, drains accepted requests before closing application persistence,
+and leaves subsequent queued callbacks with an empty queue. Their redraw request
+is harmless after native window destruction (`contentChanged` checks nil native
+state). No persistence code, UI geometry, backend code or public CLI changed.
+Independent `git diff --check`, Python syntax compilation, and five repeated
+race-enabled request-queue regressions passed. Root's full build/test/race/vet
+checks and both final-binary private GUI evidence files were inspected; both
+record the candidate SHA256 above, independently matched against the executable.
+Approval covers the local patch and installation candidate; it does not establish
+actual Mutter/Wayland focus-token behavior or authorize commit/publication.
+
+Pre-commit revalidation (2026-10-26), after explicit user authorization to push
+main and remove merged branches: build, tests, race detector, vet and diff checks
+passed again. Five steady-frame benchmark runs (`-benchtime=200ms -benchmem
+-count=5`) measured 121531, 121755, 126197, 122422, 122454 ns/op, all 2003 B/op
+and 58 allocs/op. The sample range is approximately 3.8%; the shorter measurement
+window includes setup overhead. No speedup claim is made. Production code is
+unchanged from the independently reviewed and GUI-tested candidate.

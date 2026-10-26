@@ -150,3 +150,13 @@ This phase improves contributor and installation workflows without changing the 
 - [x] `[Agent-4]` independently review the full polish diff and evidence before any commit; retain the existing performance ADR requirements for changes that actually touch performance-sensitive code.
 
 Ownership boundaries: build, package and release preparation belong in repository tooling and packaging assets; CI invokes the same local commands. Branding sources belong in `assets`, with explicit synchronization of embedded `internal/ui` icons. Avoid new dependencies or runtime abstractions for documentation and packaging. The audited `fileio`, `session`, `instance`, `buffer`, and `app` persistence/concurrency implementations are outside this phase. Any minimal version/help or desktop-integration code change must be separately justified and tested without changing normal startup/shutdown ordering. Reproducible archives must exclude local sessions, scratch files, credentials and generated build caches, and must preserve upstream license attribution.
+
+### Taskbar Activation: Process IPC Independently of Rendering [VERIFIED LOCALLY]
+
+- [x] `[Agent-1]` trace launcher activation through IPC, the request queue, and the native event loop. A hidden window can suppress the rendering callback that currently performs its restoration.
+- [x] `[Agent-2]` reproduce suppressed-frame activation on a private display, then dispatch queued requests on the native main loop before requesting a redraw. Preserve startup delivery, asynchronous callbacks, activation tokens, and shutdown persistence ordering.
+- [x] `[Agent-3]` verify hidden-window restoration and file forwarding with synthetic content and isolated HOME/XDG/display resources; retain the compact UI and existing desktop identity.
+- [x] Run targeted regressions, build, tests, race detector, vet, and the existing steady-frame benchmark; record actual results and untested Wayland behavior in the performance decision record.
+- [x] `[Agent-4]` review the complete change and evidence before any commit: **APPROVED** for the local candidate; actual GNOME Wayland taskbar behavior remains user verification.
+
+Boundary decision: `instance` remains responsible for transport and socket ownership; `cmd/gpad` schedules application and window operations on the native main thread. Rendering must not be a prerequisite for restoring a window. Use the existing native dispatch API without changing the vendored backend, persistence core, or public CLI. Validation must not manipulate the user's active desktop or session.

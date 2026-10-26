@@ -1,0 +1,16 @@
+{
+  "display": "private Xvfb / X11, software OpenGL",
+  "theme": "light",
+  "binary_sha256": "dcb2e23c9c9b9620d2be8355e22e8e6203a7190ee4db48f54ae4eb47e3680cf3",
+  "version": "Gopad++ 0.1.0-dev+taskbar-fix (commit 02fe4f1-dirty, built 2026-10-23T03:21:03Z)",
+  "startup": "PASS",
+  "window_class": "WM_CLASS(STRING) = \"gpad\", \"Gpad\"",
+  "window_icon": "PASS (128 x 128 _NET_WM_ICON)",
+  "keyboard_edit_and_save": "PASS",
+  "find_and_menu_capture": "PASS (visually inspect captures)",
+  "single_instance_forwarding": "PASS (client returned; inspect session)",
+  "hidden_window_activation": "PASS (unmap + no-argument IPC + remap)",
+  "crash_recovery": "PASS (WAL draft + restored window; inspect capture)",
+  "graceful_shutdown": "PASS",
+  "private_resources_only": true
+}

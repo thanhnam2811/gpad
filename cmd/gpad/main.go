@@ -112,6 +112,14 @@ func main() {
 			Width:  960,
 			Height: 680,
 			Content: ui.View(func(c *ui.Context) {
+				gui.Render(c)
+			}),
+		})
+
+		// IPC activation must run even when a hidden/minimized window has no
+		// render frames. Update dispatches onto the native main loop first.
+		requests.setWake(func() {
+			mainWin.Update(func() {
 				for _, request := range requests.take() {
 					if request.path != "" {
 						if err := application.OpenFile(request.path); err != nil {
@@ -120,11 +128,8 @@ func main() {
 					}
 					raiseWindow(request.token)
 				}
-				gui.Render(c)
-			}),
+			})
 		})
-
-		requests.setWake(mainWin.Invalidate)
 
 		// Custom application icon on window
 		_ = mainWin.SetIcon(gpadui.GetAppIconPNG())
@@ -146,7 +151,7 @@ func main() {
 }
 
 // requestQueue decouples socket callbacks from UI lifetime and shutdown. Taking
-// the queue transfers ownership without allocating on idle render frames.
+// the queue transfers ownership to the main-loop callback or shutdown.
 type ipcRequest struct{ path, token string }
 type requestQueue struct {
 	mu      sync.Mutex
@@ -171,7 +176,7 @@ func (q *requestQueue) take() []ipcRequest {
 	return pending
 }
 
-// setWake publishes the thread-safe native invalidator after window creation.
+// setWake publishes the thread-safe main-loop dispatcher after window creation.
 func (q *requestQueue) setWake(wake func()) {
 	q.mu.Lock()
 	q.wake = wake
