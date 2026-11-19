@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
 
 func BenchmarkUI_RenderSteadyFrame(b *testing.B) {
@@ -244,6 +245,149 @@ func BenchmarkUI_Search_Candidate_B_NativeEditorFindBar(b *testing.B) {
 	}
 }
 
+func BenchmarkUI_TabBar24Tabs(b *testing.B) {
+	b.Run("Candidate_A_PlainRowOverflow", func(b *testing.B) {
+		application := newTestApp(b)
+		for i := 1; i <= 23; i++ {
+			application.NewTab(fmt.Sprintf("tab_%02d.go", i), "package main\n")
+		}
+		gui := NewUI(application)
+
+		renderA := func(c *ui.Context) {
+			t := c.Theme()
+			ui.Row(c).FillWidth().Height(28).Background(t.Surface).Padding(2, 4, 0, 4).Gap(2).AlignItems(ui.End).Children(func() {
+				for i, doc := range gui.app.Tabs {
+					idx := i
+					isActive := idx == gui.app.ActiveTab
+					pill := ui.ButtonBase(c.Key(fmt.Sprintf("bench-tab-a-%d", idx))).Height(26).Radius(4, 4, 0, 0).Padding(0, 8).FocusRing(false).AlignItems(ui.Center)
+					if isActive {
+						pill.Background(t.Background).BorderWidth(1, 1, 0, 1).BorderColor(t.Border)
+					} else {
+						pill.Background(t.Surface)
+					}
+					pill.Children(func() {
+						ui.Text(c, doc.Title).FontSize(11).SingleLine().TextColor(t.Text)
+					})
+				}
+			})
+		}
+
+		tester := ui.NewTester(renderA, 960, 680)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			tester.Frame()
+		}
+	})
+
+	b.Run("Candidate_B_ScrollHorizontalWithOverflowMenu", func(b *testing.B) {
+		application := newTestApp(b)
+		for i := 1; i <= 23; i++ {
+			application.NewTab(fmt.Sprintf("tab_%02d.go", i), "package main\n")
+		}
+		gui := NewUI(application)
+
+		renderB := func(c *ui.Context) {
+			t := c.Theme()
+			ui.Row(c).FillWidth().Height(28).Background(t.Surface).Padding(2, 4, 0, 4).Gap(2).AlignItems(ui.End).Children(func() {
+				ui.ScrollHorizontal(c.Key("bench-tab-scroll")).Grow(1).Shrink(1).Height(26).Gap(2).AlignItems(ui.End).Children(func() {
+					for i, doc := range gui.app.Tabs {
+						idx := i
+						isActive := idx == gui.app.ActiveTab
+						pill := ui.ButtonBase(c.Key(fmt.Sprintf("bench-tab-b-%d", idx))).Height(26).Radius(4, 4, 0, 0).Padding(0, 8).FocusRing(false).AlignItems(ui.Center).Shrink(0)
+						if isActive {
+							pill.Background(t.Background).BorderWidth(1, 1, 0, 1).BorderColor(t.Border)
+						} else {
+							pill.Background(t.Surface)
+						}
+						pill.Children(func() {
+							ui.Text(c, doc.Title).FontSize(11).SingleLine().TextColor(t.Text)
+						})
+					}
+				})
+				newBtn := ui.ButtonBase(c.Key("bench-new-tab")).Size(24, 24).Radius(4).Center().FocusRing(false).Shrink(0)
+				newBtn.Children(func() { ui.Text(c, "+").FontSize(14).TextColor(t.TextMuted) })
+				listBtn := ui.ButtonBase(c.Key("bench-tab-list")).Size(22, 24).Radius(4).Center().FocusRing(false).Shrink(0)
+				listBtn.Children(func() { ui.Text(c, "▾").FontSize(11).TextColor(t.TextMuted) })
+			})
+		}
+
+		tester := ui.NewTester(renderB, 960, 680)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			tester.Frame()
+		}
+	})
+}
+
+func BenchmarkUI_SettingsSyncSteadyFrame(b *testing.B) {
+	b.Run("Candidate_A_PerFrameApplyAllFields", func(b *testing.B) {
+		application := newTestApp(b)
+		doc := application.NewTab("settings_a.go", "package main\nfunc main() {}\n")
+		gui := NewUI(application)
+		guides := []int{100}
+
+		renderA := func(c *ui.Context) {
+			if doc.State != nil {
+				doc.State.TabSize = 4
+				doc.State.Indent = editor.IndentSpaces
+				doc.State.LineNumbers = editor.LineNumbersOn
+				doc.State.Whitespace = editor.WhitespaceSelection
+				doc.State.WrapColumn = 100
+				doc.State.WrapGuides = guides
+				doc.State.NoAutoClose = false
+				doc.State.Font.Size = 13
+				if doc.State.IsSoftWrap() {
+					doc.State.ToggleSoftWrap()
+				}
+			}
+			gui.Render(c)
+		}
+
+		tester := ui.NewTester(renderA, 960, 680)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			tester.Frame()
+		}
+	})
+
+	b.Run("Candidate_B_VersionStampedApply", func(b *testing.B) {
+		application := newTestApp(b)
+		doc := application.NewTab("settings_b.go", "package main\nfunc main() {}\n")
+		gui := NewUI(application)
+		guides := []int{100}
+		const settingsVer uint64 = 1
+		var appliedVer uint64
+
+		renderB := func(c *ui.Context) {
+			if doc.State != nil && appliedVer != settingsVer {
+				doc.State.TabSize = 4
+				doc.State.Indent = editor.IndentSpaces
+				doc.State.LineNumbers = editor.LineNumbersOn
+				doc.State.Whitespace = editor.WhitespaceSelection
+				doc.State.WrapColumn = 100
+				doc.State.WrapGuides = guides
+				doc.State.NoAutoClose = false
+				doc.State.Font.Size = 13
+				if doc.State.IsSoftWrap() {
+					doc.State.ToggleSoftWrap()
+				}
+				appliedVer = settingsVer
+			}
+			gui.Render(c)
+		}
+
+		tester := ui.NewTester(renderB, 960, 680)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			tester.Frame()
+		}
+	})
+}
+
 func BenchmarkUI_Toolbar_Candidate_A_EmojiStringRendering(b *testing.B) {
 	emojis := []string{"📄", "📂", "💾", "🗂️", "✕", "✂️", "📋", "📥", "↩️", "↪️", "🔍", "🔄", "➡️", "📐", "➕", "➖"}
 	renderEmoji := func(c *ui.Context) {
@@ -296,6 +440,94 @@ func BenchmarkUI_MenuBar_Candidate_B_InWindowCompact(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		tester.Frame()
 	}
+}
+
+func BenchmarkUI_TabBar24Tabs_DragReorderReady(b *testing.B) {
+	type benchTabDrag struct{ DocID string }
+
+	b.Run("Candidate_A_EagerPointerPositionPerTab", func(b *testing.B) {
+		application := newTestApp(b)
+		for i := 1; i <= 23; i++ {
+			application.NewTab(fmt.Sprintf("tab_%02d.go", i), "package main\n")
+		}
+		gui := NewUI(application)
+
+		renderA := func(c *ui.Context) {
+			t := c.Theme()
+			ui.Row(c).FillWidth().Height(28).Background(t.Surface).Padding(2, 4, 0, 4).Gap(2).AlignItems(ui.End).Children(func() {
+				ui.ScrollHorizontal(c.Key("bench-drag-a-scroll")).Grow(1).Shrink(1).Height(26).Gap(2).AlignItems(ui.End).Children(func() {
+					for i, doc := range gui.app.Tabs {
+						if doc == nil {
+							continue
+						}
+						idx := i
+						pill := ui.ButtonBase(c.Key("bench-drag-a-"+doc.ID)).Height(26).Radius(4, 4, 0, 0).Padding(0, 8).FocusRing(false).AlignItems(ui.Center).Shrink(0)
+						pill.Background(t.Surface).Drag(benchTabDrag{DocID: doc.ID})
+						_, _, _ = pill.PointerPosition()
+						_ = pill.Bounds()
+						if _, over := ui.DragOver[benchTabDrag](pill); over {
+							_ = idx
+						}
+						if _, dropped := ui.Drop[benchTabDrag](pill); dropped {
+							_ = idx
+						}
+						pill.Children(func() {
+							ui.Text(c, doc.Title).FontSize(11).SingleLine().TextColor(t.Text)
+						})
+					}
+				})
+			})
+		}
+
+		tester := ui.NewTester(renderA, 960, 680)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			tester.Frame()
+		}
+	})
+
+	b.Run("Candidate_B_LazyDragOverGate", func(b *testing.B) {
+		application := newTestApp(b)
+		for i := 1; i <= 23; i++ {
+			application.NewTab(fmt.Sprintf("tab_%02d.go", i), "package main\n")
+		}
+		gui := NewUI(application)
+
+		renderB := func(c *ui.Context) {
+			t := c.Theme()
+			ui.Row(c).FillWidth().Height(28).Background(t.Surface).Padding(2, 4, 0, 4).Gap(2).AlignItems(ui.End).Children(func() {
+				ui.ScrollHorizontal(c.Key("bench-drag-b-scroll")).Grow(1).Shrink(1).Height(26).Gap(2).AlignItems(ui.End).Children(func() {
+					for i, doc := range gui.app.Tabs {
+						if doc == nil {
+							continue
+						}
+						idx := i
+						pill := ui.ButtonBase(c.Key("bench-drag-b-"+doc.ID)).Height(26).Radius(4, 4, 0, 0).Padding(0, 8).FocusRing(false).AlignItems(ui.Center).Shrink(0)
+						pill.Background(t.Surface).Drag(benchTabDrag{DocID: doc.ID})
+						if dragged, over := ui.DragOver[benchTabDrag](pill); over && dragged.DocID != doc.ID {
+							_, _, _ = pill.PointerPosition()
+							_ = pill.Bounds()
+							_ = idx
+						}
+						if _, dropped := ui.Drop[benchTabDrag](pill); dropped {
+							_ = idx
+						}
+						pill.Children(func() {
+							ui.Text(c, doc.Title).FontSize(11).SingleLine().TextColor(t.Text)
+						})
+					}
+				})
+			})
+		}
+
+		tester := ui.NewTester(renderB, 960, 680)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			tester.Frame()
+		}
+	})
 }
 
 

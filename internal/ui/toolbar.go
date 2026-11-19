@@ -37,12 +37,8 @@ func (u *UI) renderToolbar(c *ui.Context, t *ui.Theme) {
 				}
 			}
 		})
-		u.renderToolBtn(c, t, "tb-saveall", IconSaveAll, "Save All", func() {
-			for _, d := range u.app.Tabs {
-				if d != nil && d.IsDirty() && d.Path != "" {
-					_ = u.app.SaveActiveFile()
-				}
-			}
+		u.renderToolBtn(c, t, "tb-saveall", IconSaveAll, "Save All (Ctrl+Alt+S)", func() {
+			u.SaveAllFiles()
 		})
 		u.renderToolBtn(c, t, "tb-close", IconClose, "Close Tab (Ctrl+W)", func() {
 			u.RequestCloseTab(u.app.ActiveTab)
@@ -120,6 +116,31 @@ func (u *UI) renderToolbar(c *ui.Context, t *ui.Theme) {
 		})
 		u.renderToolBtn(c, t, "tb-zoomout", IconZoomOut, "Zoom Out (Ctrl+-)", func() {
 			u.ZoomOut()
+		})
+
+		previewActive := u.previewMode != PreviewOff
+		previewBtn := ui.ButtonBase(c.Key("tb-preview")).Size(22, 22).Radius(3).Center().FocusRing(false)
+		previewBtn.Tooltip("Markdown Preview (Ctrl+Shift+V)")
+		if previewActive {
+			previewBtn.Background(t.SurfacePressed)
+		} else if previewBtn.Hovered() {
+			previewBtn.Background(t.SurfaceHover)
+		}
+		previewBtn.Children(func() {
+			color := t.TextMuted
+			if previewActive {
+				color = t.Accent
+			}
+			ui.Icon(c, IconPreview).Size(15, 15).TextColor(color)
+		})
+		if previewBtn.Clicked() {
+			u.ToggleMarkdownPreview()
+		}
+
+		u.renderToolbarSep(c, t)
+
+		u.renderToolBtn(c, t, "tb-settings", IconSettings, "Preferences (Ctrl+,)", func() {
+			u.settingsOpen = true
 		})
 	})
 }

@@ -160,3 +160,32 @@ Ownership boundaries: build, package and release preparation belong in repositor
 - [x] `[Agent-4]` review the complete change and evidence before any commit: **APPROVED** for the local candidate; actual GNOME Wayland taskbar behavior remains user verification.
 
 Boundary decision: `instance` remains responsible for transport and socket ownership; `cmd/gpad` schedules application and window operations on the native main thread. Rendering must not be a prerequisite for restoring a window. Use the existing native dispatch API without changing the vendored backend, persistence core, or public CLI. Validation must not manipulate the user's active desktop or session.
+
+### Phase 14: Multi-Tab Close Confirmation Queue, Save All Fix & Tab Bar Overflow [COMPLETED — `[PERF-020]`]
+- [x] Fix silent data loss on `CloseOtherTabs`, `CloseTabsToRight`, `CloseAllTabs`, and fix `NewUI` `OnConfirmClose` fallback to `CloseActionCancel`.
+- [x] Implement sequential `ConfirmCloseState` queue (`Save`, `Save All`, `Don't Save`, `Don't Save All`, `Cancel`, `(i of N unsaved)`, `Esc`/`Alt+D` shortcuts, `ConfirmOnExit` + `window.OnClose` interception).
+- [x] Add `ForceCloseTabsByIDs` (`InPlaceCompactSinglePersist`: 5.61 ms vs 118.9 ms, ~21.2x speedup), `SaveDocument`, `SaveAllDirty`, `CloseTabsToLeft`, `CloseUnmodifiedTabs`.
+- [x] Add `ui.ScrollHorizontal` + `▾` tab-switcher popover for `> 8` tabs (`0.108 ms/frame`, `768 B/op`).
+
+### Phase 15: End-to-End Line-Break (CRLF/LF) Serialization & Persistent Settings [COMPLETED — `[PERF-021]`]
+- [x] Add `fileio.SaveStream` (pooled 64KB `bufio.Writer` + atomic rename/dir-sync) and `Document.WriteSerialized` / `SetCRLF` / `ApplySaveTransforms` (`12.5 MB` vs `31.8 MB` @ 10MB CRLF save, ~2.54x memory reduction).
+- [x] Persist `CRLF`/`HasCRLF` across `session.TabSession` WAL recovery.
+- [x] Create `internal/settings` (`settings.json`), `VersionStampedApply` sync (`0.123 ms/frame`), `WindowOptions.StateKey: "main"`, `F11` fullscreen, interactive Status Bar toggles (`LF/CRLF`, `Tab: N`, `Zoom`, `Wrap`), and Preferences modal (`Ctrl+,`).
+
+### Phase 16: Native GPU Markdown Preview [COMPLETED — `[PERF-022]`]
+- [x] Integrate `mygo/ui/markdown` + `ui.SplitPercent` (`PreviewSplit` `Ctrl+Shift+V`, `PreviewFull` `Ctrl+Alt+V`, relative images via `markdown.FileImages`, safe external & relative local file links).
+- [x] Virtualize `>= 32 KB` Markdown documents with fence-safe `splitMarkdownChunks` + `ui.List` + 120 ms typing throttle (`5.08 ms` steady / `4.23 ms` typing @ 256KB vs `119.7 ms` unvirtualized, ~23–29x speedup).
+
+### Phase 17: Reopen Closed Tab, Recent Files, Drag & Drop, External Watcher & Command Palette [COMPLETED — `[PERF-023]`]
+- [x] `ReopenClosedTab` (`Ctrl+Shift+T`, bounded 20-entry stack), MRU `RecentFiles` (max 15 in `settings.json`, `File` menu + `Clear Recent Files`).
+- [x] Native file Drag & Drop (`window.OnFileDrop` + `DroppedFiles()`).
+- [x] Background 1s external file change polling (`atomic.Bool` flag, `0.36 ns` UI check vs `1.56 µs` `os.Stat`) + 24px `[Reload]` / `[Keep Current]` banner.
+- [x] Zero-alloc Command Palette (`Ctrl+Shift+P`, `1.85 µs` / `0 B/op` vs `36.0 µs` regex).
+
+### Tab Reordering, Final Tab Close, and Session Restore
+
+- [x] Use the drag direction and target tab to reorder adjacent tabs when dropped on their titles. Keep the active document selected after a move.
+- [x] Verify that the close button and `Ctrl+W` replace the final tab with a blank document and leave the window open.
+- [x] Retain saved tabs, tab order, and selection after confirming exit. Verify draft recovery after a normal Hot Exit, including when a clean file from the previous session has disappeared.
+
+The UI handles drag and confirmation events. The app owns tab order, document selection, and the final session checkpoint. The session package owns WAL storage and replay.

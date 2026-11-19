@@ -108,9 +108,10 @@ func main() {
 
 	mygo.App.WhenReady(func() {
 		mainWin = mygo.NewWindow(mygo.WindowOptions{
-			Title:  "Gopad++",
-			Width:  960,
-			Height: 680,
+			Title:    "Gopad++",
+			Width:    960,
+			Height:   680,
+			StateKey: "main",
 			Content: ui.View(func(c *ui.Context) {
 				gui.Render(c)
 			}),
@@ -143,6 +144,33 @@ func main() {
 
 		// Intercept context menus to render 100% in-window using OpenGL GPU
 		mainWin.SetPopupMenuHandler(gui.ShowEditorContextMenu)
+
+		gui.SetQuitHandler(func() {
+			mygo.App.Quit()
+		})
+		gui.SetFullScreenToggle(func() {
+			if mainWin != nil {
+				mainWin.SetFullScreen(!mainWin.IsFullScreen())
+			}
+		})
+		mainWin.OnClose(func(e *mygo.CloseEvent) {
+			if gui.InterceptWindowClose() {
+				e.PreventDefault()
+			}
+		})
+		mainWin.OnFileDrop(func(e *mygo.FileDropEvent) {
+			if e == nil || len(e.Paths) == 0 {
+				return
+			}
+			paths := append([]string(nil), e.Paths...)
+			mainWin.Update(func() {
+				for _, p := range paths {
+					if err := application.OpenFile(p); err != nil {
+						log.Printf("Open dropped file: %v", err)
+					}
+				}
+			})
+		})
 	})
 
 	if err := mygo.App.Run(); err != nil {

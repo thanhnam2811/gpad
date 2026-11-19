@@ -1,8 +1,10 @@
 package fileio
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -87,8 +89,43 @@ func LoadFile(path string) (*FilePayload, error) {
 	}, nil
 }
 
+var saveBufWriterPool = sync.Pool{
+	New: func() any {
+		return bufio.NewWriterSize(io.Discard, 64*1024)
+	},
+}
+
 // SaveFile atomically writes data using a temporary file and atomic os.Rename.
 func SaveFile(path string, data []byte) error {
+	return saveAtomic(path, func(f *os.File) error {
+		n, err := f.Write(data)
+		if err != nil {
+			return err
+		}
+		if n != len(data) {
+			return fmt.Errorf("short write: wrote %d of %d bytes", n, len(data))
+		}
+		return nil
+	})
+}
+
+// SaveStream atomically writes streamed content through a pooled 64KB bufio.Writer.
+func SaveStream(path string, writeFn func(io.Writer) error) error {
+	return saveAtomic(path, func(f *os.File) error {
+		bw := saveBufWriterPool.Get().(*bufio.Writer)
+		bw.Reset(f)
+		err := writeFn(bw)
+		flushErr := bw.Flush()
+		bw.Reset(io.Discard)
+		saveBufWriterPool.Put(bw)
+		if err != nil {
+			return err
+		}
+		return flushErr
+	})
+}
+
+func saveAtomic(path string, writeFn func(*os.File) error) error {
 	// Follow existing symlinks so saving edits their target, as opening does.
 	resolved, err := filepath.EvalSymlinks(path)
 	if err == nil {
@@ -119,16 +156,10 @@ func SaveFile(path string, data []byte) error {
 		return err
 	}
 
-	n, err := tmpFile.Write(data)
-	if err != nil {
+	if err := writeFn(tmpFile); err != nil {
 		_ = tmpFile.Close()
 		_ = os.Remove(tmpPath)
 		return err
-	}
-	if n != len(data) {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("short write: wrote %d of %d bytes", n, len(data))
 	}
 
 	if err := tmpFile.Sync(); err != nil {

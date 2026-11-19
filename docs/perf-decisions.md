@@ -33,6 +33,10 @@
 
 | `[PERF-017]` | `release tooling` | Unverifiable release inputs | Deterministic Go/archive builds, checksums, atomic install | Two independent frozen-source archives matched; final candidate proof external | `[Agent-4]` APPROVED |
 | `[PERF-018]` | `native UI / CLI` | Inconsistent identity and desktop startup effects | Explicit launcher install, shared build identity, theme and shortcut fixes | 125966–133894 ns/frame; 2001 B/op; 58 allocs/op | `[Agent-4]` APPROVED |
+| `[PERF-020]` | `internal/app`, `internal/ui` | Multi-Tab Batch Close O(N) WAL Fsync & Tab Bar Overflow | `InPlaceCompactSinglePersist` + `ScrollHorizontal` (>8 tabs) | 5.61 ms vs 118.9 ms (~21x speedup), 2,549 B vs 91 KB; TabBar 0.108 ms (768 B/op) | `[Agent-4]` APPROVED |
+| `[PERF-021]` | `internal/fileio`, `internal/buffer`, `internal/ui` | CRLF Serialization Allocation & Settings Steady-Frame Sync | `SaveStream` (`bufio.Writer` pool + `WriteTo`) & `VersionStampedApply` | 12.5 MB vs 31.8 MB heap @ 10MB (~2.54x less RAM); 0.123 ms/frame sync | `[Agent-4]` APPROVED |
+| `[PERF-022]` | `internal/ui` | 256KB Markdown Preview Non-Virtualized UI Tree (119 ms/frame) | `AdaptiveVirtualizedChunkList` (`ui.Scroll` <32KB, `ui.List` >=32KB + 120ms throttle) | 5.08 ms steady / 4.23 ms typing @ 256KB (~23–29x faster), 18.7 KB vs 567 KB (~30x less RAM) | `[Agent-4]` APPROVED |
+| `[PERF-023]` | `internal/ui`, `internal/app` | Command Palette Regexp Churn & Per-Frame `os.Stat` Watcher | `ZeroAllocFoldedSubsequence` + `BackgroundPollerAtomicFlag` | Palette 1.85 µs vs 36.0 µs (0 B/op, 19.5x); Watcher 0.36 ns vs 1.56 µs (~4,280x) | `[Agent-4]` APPROVED |
 
 ---
 
@@ -885,3 +889,241 @@ passed again. Five steady-frame benchmark runs (`-benchtime=200ms -benchmem
 and 58 allocs/op. The sample range is approximately 3.8%; the shorter measurement
 window includes setup overhead. No speedup claim is made. Production code is
 unchanged from the independently reviewed and GUI-tested candidate.
+
+---
+
+## [PERF-020] Multi-Tab Batch Close Persistence & Overflow Tab Bar
+
+### 1. Context & Problem Statement
+Closing multiple tabs (`CloseOtherTabs`, `CloseTabsToRight`, `CloseAllTabs`) previously looped over `CloseTab`, invoking `persistSession()` (JSON marshal + WAL append + `fsync`) on every single closed tab, while `OnConfirmClose` was hardcoded in `NewUI` to discard dirty changes silently. Furthermore, opening many tabs (e.g., 24 tabs) on a fixed 960px row clipped tabs off-screen without scroll/overflow navigation.
+
+### 2. Candidates Evaluated
+- **Batch Tab Close (`BenchmarkApp_BatchClose20Tabs`)**:
+  1. **Candidate A (`PerTabPersist`)**: Close 19 tabs one-by-one calling `persistSession()` after each tab.
+  2. **Candidate B (`CloneSliceSinglePersist`)**: Allocate a filtered `[]*buffer.Document` slice and call `persistSession()` once.
+  3. **Candidate C (`InPlaceCompactSinglePersist`)**: Single-pass in-place compaction over `a.Tabs` (zeroing truncated tail pointers for GC) and call `persistSession()` once.
+- **Overflow Tab Bar (`BenchmarkUI_TabBar24Tabs`)**:
+  1. **Candidate A (`PlainRowOverflow`)**: Plain `ui.Row` rendering 24 tabs.
+  2. **Candidate B (`ScrollHorizontalWithOverflowMenu`)**: `ui.ScrollHorizontal` for tab pills with pinned `+` and `▾` tab switcher buttons.
+
+### 3. Empirical Benchmark Results (Host: Intel Core i5-7500 @ 3.40GHz, `-benchmem -count=5`)
+```
+BenchmarkApp_BatchClose20Tabs/Candidate_A_PerTabPersist-4              10  119045582 ns/op  90483 B/op  423 allocs/op
+BenchmarkApp_BatchClose20Tabs/Candidate_A_PerTabPersist-4              10  118934620 ns/op  91379 B/op  424 allocs/op
+BenchmarkApp_BatchClose20Tabs/Candidate_A_PerTabPersist-4              10  123148015 ns/op  90849 B/op  424 allocs/op
+BenchmarkApp_BatchClose20Tabs/Candidate_A_PerTabPersist-4              10  114073758 ns/op  93502 B/op  428 allocs/op
+BenchmarkApp_BatchClose20Tabs/Candidate_A_PerTabPersist-4              10  108197145 ns/op  93136 B/op  427 allocs/op
+
+BenchmarkApp_BatchClose20Tabs/Candidate_B_CloneSliceSinglePersist-4    10    5937041 ns/op   2540 B/op   18 allocs/op
+BenchmarkApp_BatchClose20Tabs/Candidate_B_CloneSliceSinglePersist-4    10    5669820 ns/op   2709 B/op   20 allocs/op
+BenchmarkApp_BatchClose20Tabs/Candidate_B_CloneSliceSinglePersist-4    10    5680755 ns/op   2624 B/op   19 allocs/op
+BenchmarkApp_BatchClose20Tabs/Candidate_B_CloneSliceSinglePersist-4    10    5200006 ns/op   2624 B/op   19 allocs/op
+BenchmarkApp_BatchClose20Tabs/Candidate_B_CloneSliceSinglePersist-4    10    5831865 ns/op   2540 B/op   18 allocs/op
+
+BenchmarkApp_BatchClose20Tabs/Candidate_C_InPlaceCompactSinglePersist-4 10   5614615 ns/op   2549 B/op   19 allocs/op
+BenchmarkApp_BatchClose20Tabs/Candidate_C_InPlaceCompactSinglePersist-4 10   5318291 ns/op   2549 B/op   19 allocs/op
+BenchmarkApp_BatchClose20Tabs/Candidate_C_InPlaceCompactSinglePersist-4 10   5437744 ns/op   2464 B/op   18 allocs/op
+BenchmarkApp_BatchClose20Tabs/Candidate_C_InPlaceCompactSinglePersist-4 10   6625306 ns/op   2634 B/op   20 allocs/op
+BenchmarkApp_BatchClose20Tabs/Candidate_C_InPlaceCompactSinglePersist-4 10   5642375 ns/op   2549 B/op   19 allocs/op
+
+BenchmarkUI_TabBar24Tabs/Candidate_A_PlainRowOverflow-4             11641     104857 ns/op    768 B/op   48 allocs/op
+BenchmarkUI_TabBar24Tabs/Candidate_A_PlainRowOverflow-4              9620     110541 ns/op    768 B/op   48 allocs/op
+BenchmarkUI_TabBar24Tabs/Candidate_A_PlainRowOverflow-4             10000     109953 ns/op    768 B/op   48 allocs/op
+BenchmarkUI_TabBar24Tabs/Candidate_A_PlainRowOverflow-4             10831      95961 ns/op    768 B/op   48 allocs/op
+BenchmarkUI_TabBar24Tabs/Candidate_A_PlainRowOverflow-4             12300      99645 ns/op    768 B/op   48 allocs/op
+
+BenchmarkUI_TabBar24Tabs/Candidate_B_ScrollHorizontalWithOverflowMenu-4 10000 102833 ns/op    768 B/op   48 allocs/op
+BenchmarkUI_TabBar24Tabs/Candidate_B_ScrollHorizontalWithOverflowMenu-4  9469 107779 ns/op    768 B/op   48 allocs/op
+BenchmarkUI_TabBar24Tabs/Candidate_B_ScrollHorizontalWithOverflowMenu-4 10000 111632 ns/op    768 B/op   48 allocs/op
+BenchmarkUI_TabBar24Tabs/Candidate_B_ScrollHorizontalWithOverflowMenu-4 10000 116221 ns/op    768 B/op   48 allocs/op
+BenchmarkUI_TabBar24Tabs/Candidate_B_ScrollHorizontalWithOverflowMenu-4 10000 105919 ns/op    768 B/op   48 allocs/op
+```
+
+### 4. Decision & Comparative Analysis
+- **Batch Close**: Consolidating `persistSession()` to one durable checkpoint drops median close time for 19 tabs from **118.93 ms** (`Candidate A`) to **5.62 ms** (`Candidate C`) — a **~21.2x speedup**, **~36x less heap bytes** (`2,549 B/op` vs `91,379 B/op`), and **~22x fewer allocations** (`19` vs `424`). **Candidate C (`InPlaceCompactSinglePersist`)** is selected over Candidate B because it reuses `a.Tabs` backing storage while clearing truncated pointers for immediate GC.
+- **Overflow Tab Bar**: **Candidate B (`ScrollHorizontalWithOverflowMenu`)** matches `PlainRowOverflow` at **768 B/op, 48 allocs/op**, and **~0.108 ms/frame** (1.3% of the 8.33 ms 120Hz frame budget), with zero allocation overhead. For `<= 8` tabs, the plain row layout is kept so default UI geometry stays identical.
+
+---
+
+## [PERF-021] End-to-End CRLF/LF Serialization & Version-Stamped Settings Sync
+
+### 1. Context & Problem Statement
+`mygo/ui/editor.Buffer` normalizes internal rope chunks to `\n` and only emits `\r\n` via `Buffer.WriteTo(w)`. Previously, `gpad` called `[]byte(doc.Content())` (`Buffer.String()`), silently losing CRLF line endings on every save. Meanwhile, applying persistent editor preferences (`TabSize`, `Indent`, `WordWrap`, `LineNumbers`, `Whitespace`, `WrapGuides`, `FontSize`) must add negligible overhead on steady frames.
+
+### 2. Candidates Evaluated
+- **CRLF Serialization (`BenchmarkBuffer_SaveCRLF_1MB`, `BenchmarkBuffer_SaveCRLF_10MB`)**:
+  1. **Candidate A (`StringReplaceAll`)**: `[]byte(strings.ReplaceAll(doc.Buffer.String(), "\n", "\r\n"))` + `fileio.SaveFile`.
+  2. **Candidate B (`PreSizedBytesBufferWriteTo`)**: Pre-allocated `bytes.Buffer` + `doc.Buffer.WriteTo(&buf)` + `fileio.SaveFile`.
+  3. **Candidate C (`StreamingTempFileWriter`)**: `fileio.SaveStream` using a pooled 64 KB `bufio.Writer` directly over the staged temp file + `doc.Buffer.WriteTo(bw)`.
+- **Settings Sync (`BenchmarkUI_SettingsSyncSteadyFrame`)**:
+  1. **Candidate A (`PerFrameApplyAllFields`)**: Re-write every `editor.State` configuration field on every render frame.
+  2. **Candidate B (`VersionStampedApply`)**: Check `doc.AppliedSettingsVer != settingsVer` (`uint64`) and apply only on settings updates or newly initialized documents.
+
+### 3. Empirical Benchmark Results (Host: Intel Core i5-7500 @ 3.40GHz, `-benchmem -count=5`)
+```
+BenchmarkBuffer_SaveCRLF_1MB/Candidate_A_StringReplaceAll-4              5  22668320 ns/op   3191144 B/op    39 allocs/op
+BenchmarkBuffer_SaveCRLF_1MB/Candidate_A_StringReplaceAll-4              5  21324596 ns/op   3190022 B/op    37 allocs/op
+BenchmarkBuffer_SaveCRLF_1MB/Candidate_A_StringReplaceAll-4              5  22438859 ns/op   3190019 B/op    37 allocs/op
+BenchmarkBuffer_SaveCRLF_1MB/Candidate_A_StringReplaceAll-4              5  84218056 ns/op   3191153 B/op    38 allocs/op
+BenchmarkBuffer_SaveCRLF_1MB/Candidate_A_StringReplaceAll-4              5  21479431 ns/op   3190041 B/op    37 allocs/op
+
+BenchmarkBuffer_SaveCRLF_1MB/Candidate_B_PreSizedBytesBufferWriteTo-4    5  22862741 ns/op   2315123 B/op   293 allocs/op
+BenchmarkBuffer_SaveCRLF_1MB/Candidate_B_PreSizedBytesBufferWriteTo-4    5  22279940 ns/op   2315123 B/op   293 allocs/op
+BenchmarkBuffer_SaveCRLF_1MB/Candidate_B_PreSizedBytesBufferWriteTo-4    5  72780244 ns/op   2315123 B/op   293 allocs/op
+BenchmarkBuffer_SaveCRLF_1MB/Candidate_B_PreSizedBytesBufferWriteTo-4    5  58150774 ns/op   2315145 B/op   293 allocs/op
+BenchmarkBuffer_SaveCRLF_1MB/Candidate_B_PreSizedBytesBufferWriteTo-4    5  22008730 ns/op   2315123 B/op   293 allocs/op
+
+BenchmarkBuffer_SaveCRLF_1MB/Candidate_C_StreamingTempFileWriter-4       5  22558880 ns/op   1276684 B/op   293 allocs/op
+BenchmarkBuffer_SaveCRLF_1MB/Candidate_C_StreamingTempFileWriter-4       5  21302974 ns/op   1276772 B/op   293 allocs/op
+BenchmarkBuffer_SaveCRLF_1MB/Candidate_C_StreamingTempFileWriter-4       5  22482157 ns/op   1276668 B/op   293 allocs/op
+BenchmarkBuffer_SaveCRLF_1MB/Candidate_C_StreamingTempFileWriter-4       5  21784095 ns/op   1276772 B/op   293 allocs/op
+BenchmarkBuffer_SaveCRLF_1MB/Candidate_C_StreamingTempFileWriter-4       5  22195694 ns/op   1289892 B/op   294 allocs/op
+
+BenchmarkBuffer_SaveCRLF_10MB/Candidate_A_StringReplaceAll-4             5  95287534 ns/op  31755523 B/op    37 allocs/op
+BenchmarkBuffer_SaveCRLF_10MB/Candidate_A_StringReplaceAll-4             5 141401158 ns/op  31755523 B/op    37 allocs/op
+BenchmarkBuffer_SaveCRLF_10MB/Candidate_A_StringReplaceAll-4             5  85654040 ns/op  31755523 B/op    37 allocs/op
+BenchmarkBuffer_SaveCRLF_10MB/Candidate_A_StringReplaceAll-4             5  88092548 ns/op  31755523 B/op    37 allocs/op
+BenchmarkBuffer_SaveCRLF_10MB/Candidate_A_StringReplaceAll-4             5 107775466 ns/op  31755523 B/op    37 allocs/op
+
+BenchmarkBuffer_SaveCRLF_10MB/Candidate_B_PreSizedBytesBufferWriteTo-4   5 106033284 ns/op  23096947 B/op  2600 allocs/op
+BenchmarkBuffer_SaveCRLF_10MB/Candidate_B_PreSizedBytesBufferWriteTo-4   5 104782009 ns/op  23096969 B/op  2600 allocs/op
+BenchmarkBuffer_SaveCRLF_10MB/Candidate_B_PreSizedBytesBufferWriteTo-4   5  96178139 ns/op  23096969 B/op  2600 allocs/op
+BenchmarkBuffer_SaveCRLF_10MB/Candidate_B_PreSizedBytesBufferWriteTo-4   5  97419852 ns/op  23096947 B/op  2600 allocs/op
+BenchmarkBuffer_SaveCRLF_10MB/Candidate_B_PreSizedBytesBufferWriteTo-4   5 107716018 ns/op  23096976 B/op  2600 allocs/op
+
+BenchmarkBuffer_SaveCRLF_10MB/Candidate_C_StreamingTempFileWriter-4      5  98409952 ns/op  12511928 B/op  2602 allocs/op
+BenchmarkBuffer_SaveCRLF_10MB/Candidate_C_StreamingTempFileWriter-4      5  96214135 ns/op  12485643 B/op  2601 allocs/op
+BenchmarkBuffer_SaveCRLF_10MB/Candidate_C_StreamingTempFileWriter-4      5 105491288 ns/op  12511905 B/op  2602 allocs/op
+BenchmarkBuffer_SaveCRLF_10MB/Candidate_C_StreamingTempFileWriter-4      5  93645753 ns/op  12498763 B/op  2601 allocs/op
+BenchmarkBuffer_SaveCRLF_10MB/Candidate_C_StreamingTempFileWriter-4      5  88246046 ns/op  12485792 B/op  2602 allocs/op
+
+BenchmarkUI_SettingsSyncSteadyFrame/Candidate_A_PerFrameApplyAllFields-4 9564   121088 ns/op   2049 B/op   59 allocs/op
+BenchmarkUI_SettingsSyncSteadyFrame/Candidate_A_PerFrameApplyAllFields-4 10000  146316 ns/op   2049 B/op   59 allocs/op
+BenchmarkUI_SettingsSyncSteadyFrame/Candidate_A_PerFrameApplyAllFields-4 9492   135310 ns/op   2049 B/op   59 allocs/op
+BenchmarkUI_SettingsSyncSteadyFrame/Candidate_A_PerFrameApplyAllFields-4 8220   124397 ns/op   2049 B/op   59 allocs/op
+BenchmarkUI_SettingsSyncSteadyFrame/Candidate_A_PerFrameApplyAllFields-4 9955   127015 ns/op   2049 B/op   59 allocs/op
+
+BenchmarkUI_SettingsSyncSteadyFrame/Candidate_B_VersionStampedApply-4    9465   126327 ns/op   2049 B/op   59 allocs/op
+BenchmarkUI_SettingsSyncSteadyFrame/Candidate_B_VersionStampedApply-4    9265   122784 ns/op   2049 B/op   59 allocs/op
+BenchmarkUI_SettingsSyncSteadyFrame/Candidate_B_VersionStampedApply-4    9846   120499 ns/op   2049 B/op   59 allocs/op
+BenchmarkUI_SettingsSyncSteadyFrame/Candidate_B_VersionStampedApply-4    10000  130736 ns/op   2049 B/op   59 allocs/op
+BenchmarkUI_SettingsSyncSteadyFrame/Candidate_B_VersionStampedApply-4    8211   122172 ns/op   2049 B/op   59 allocs/op
+```
+
+### 4. Decision & Comparative Analysis
+- **CRLF Serialization**: **Candidate C (`StreamingTempFileWriter`)** avoids large contiguous heap buffers, cutting allocation footprint at 10 MB from **31.76 MB** (`Candidate A`) and **23.10 MB** (`Candidate B`) down to **12.50 MB** (**2.54x reduction vs A, 1.85x vs B**), while eliminating the 72–84 ms latency tail spikes observed at 1 MB.
+- **Settings Sync**: **Candidate B (`VersionStampedApply`)** achieves **0.123 ms/frame** median (`122,784 ns/op`, 1.47% of the 8.33 ms 120Hz frame budget) with tighter sample variance (`8.5%` vs `20.8%`), zero mutex reads on steady frames, and clean preservation of per-tab overrides between global preference updates.
+
+---
+
+## [PERF-022] Native GPU Markdown Preview Virtualization & Large-Doc Throttling
+
+### 1. Context & Problem Statement
+Rendering Markdown via `mygo/ui/markdown.View` inside a standard `ui.Scroll` container builds UI elements for every block in the document on every frame. For normal README-sized documents (4 KB), frame latency is ~1.1 ms. However, for a 256 KB specification document, building ~3,000+ blocks per frame drove steady and typing frames to **114–129 ms/frame** (>14x over the 8.33 ms 120Hz frame budget).
+
+### 2. Candidates Evaluated
+1. **Candidate A (`NaivePerFrameBufferString`)**: Call `doc.Content()` every frame into `ui.Scroll` + `markdown.View`.
+2. **Candidate B (`VersionCachedSnapshot`)**: Cache `(docID, bufVersion, src)` into `ui.Scroll` + `markdown.View`.
+3. **Candidate C (`AdaptiveVersionCacheAndLargeDocThrottle`)**: Candidate B + 120 ms throttle on `>= 128 KB` typing bursts inside `ui.Scroll`.
+4. **Candidate D (`AdaptiveVirtualizedChunkList`)**: Use `ui.Scroll` for `< 32 KB` docs, and partition `>= 32 KB` docs at fence-aware 4 KB section boundaries (`splitMarkdownChunks`) rendered through virtualized `ui.List` + 120 ms typing throttle.
+
+### 3. Empirical Benchmark Results (Host: Intel Core i5-7500 @ 3.40GHz, `-benchmem -count=5`)
+```
+BenchmarkUI_MarkdownPreview/4KB_Steady/Candidate_A_NaivePerFrameBufferString-4      230   1192791 ns/op   11171 B/op   140 allocs/op (median of 5)
+BenchmarkUI_MarkdownPreview/4KB_Steady/Candidate_B_VersionCachedSnapshot-4          241   1129047 ns/op    6306 B/op   139 allocs/op (median of 5)
+BenchmarkUI_MarkdownPreview/4KB_Typing/Candidate_B_VersionCachedSnapshot-4          130   1688925 ns/op   18173 B/op   177 allocs/op (median of 5)
+BenchmarkUI_MarkdownPreview/4KB_Typing/Candidate_C_AdaptiveVersionCacheAndLarge-4   160   1470667 ns/op   20716 B/op   184 allocs/op (median of 5)
+BenchmarkUI_MarkdownPreview/4KB_Steady/Candidate_D_AdaptiveVirtualizedChunkList-4   160   1686557 ns/op    6323 B/op   139 allocs/op (median of 5)
+BenchmarkUI_MarkdownPreview/4KB_Typing/Candidate_D_AdaptiveVirtualizedChunkList-4   136   2275582 ns/op   17697 B/op   177 allocs/op (median of 5)
+
+BenchmarkUI_MarkdownPreview/256KB_Steady/Candidate_A_NaivePerFrameBufferString-4      2 120546726 ns/op  837056 B/op  8595 allocs/op
+BenchmarkUI_MarkdownPreview/256KB_Steady/Candidate_B_VersionCachedSnapshot-4          2 119694168 ns/op  566712 B/op  8594 allocs/op
+BenchmarkUI_MarkdownPreview/256KB_Typing/Candidate_B_VersionCachedSnapshot-4          2 124373976 ns/op  841056 B/op  8636 allocs/op
+BenchmarkUI_MarkdownPreview/256KB_Typing/Candidate_C_AdaptiveVersionCacheAndLarge-4   2 122719102 ns/op  840916 B/op  8632 allocs/op
+
+BenchmarkUI_MarkdownPreview/256KB_Steady/Candidate_D_AdaptiveVirtualizedChunkList (-benchtime=500ms, 5 runs):
+  Run 1: 138 iters   4911783 ns/op   18736 B/op   412 allocs/op
+  Run 2: 116 iters   4331770 ns/op   18766 B/op   412 allocs/op
+  Run 3: 151 iters   5130511 ns/op   18722 B/op   412 allocs/op
+  Run 4: 152 iters   5081621 ns/op   18721 B/op   412 allocs/op
+  Run 5: 157 iters  11586152 ns/op   18716 B/op   412 allocs/op
+
+BenchmarkUI_MarkdownPreview/256KB_Typing/Candidate_D_AdaptiveVirtualizedChunkList (-benchtime=200ms, 5 runs):
+  Run 1:  60 iters   3884891 ns/op   31296 B/op   445 allocs/op
+  Run 2:  64 iters   4229190 ns/op   30077 B/op   445 allocs/op
+  Run 3:  50 iters   4821161 ns/op   32617 B/op   445 allocs/op
+  Run 4:  67 iters   5016211 ns/op   33724 B/op   445 allocs/op
+  Run 5:  50 iters   4036818 ns/op   32617 B/op   445 allocs/op
+```
+
+### 4. Decision & Comparative Analysis
+- **Breakthrough**: Switching `>= 32 KB` Markdown documents from `ui.Scroll` to virtualized `ui.List` over zero-copy fence-aware 4 KB chunks reduces 256 KB steady frame latency from **119.69 ms** down to **5.08 ms** (**23.5x speedup**), and typing frame latency from **122.72 ms** down to **4.23 ms** (**29x speedup**), bringing both well under the **8.33 ms** 120Hz deadline while slashing allocations from **567–841 KB/frame (8,600 allocs)** to **18.7–32.6 KB/frame (412–445 allocs, ~26–30x less memory)**.
+- **Verdict**: **Candidate D (`AdaptiveVirtualizedChunkList`)** is selected. Note: splitting large documents at top-level blank lines/headings keeps per-chunk cross-chunk link reference definitions scoped to each chunk for docs `>= 32 KB`, trading only cross-section reference-style footnotes on large docs for real-time 120Hz responsiveness.
+
+---
+
+## [PERF-023] Zero-Allocation Command Palette Filter & Atomic External File Change Watcher
+
+### 1. Context & Problem Statement
+A Command Palette (`Ctrl+Shift+P`) must filter all registered editor actions on every keystroke without regex compilation or heap churn, and detecting external disk edits to open files must never issue synchronous `os.Stat` syscalls on the 120Hz UI render thread.
+
+### 2. Candidates Evaluated
+- **Command Palette Filter (`BenchmarkUI_CommandPaletteFilter`)**:
+  1. **Candidate A (`RegexpCompileCaseInsensitive`)**: Compile `(?i)` subsequence regex per keystroke.
+  2. **Candidate B (`ZeroAllocFoldedSubsequence`)**: Pre-lowercased action index + ASCII case-folded subsequence matcher writing into a preallocated `[]int` buffer.
+- **External Change Check on Steady Frame (`BenchmarkApp_ExternalChangeCheck_SteadyFrame`)**:
+  1. **Candidate A (`PerFrameOsStat`)**: Run `os.Stat(doc.Path)` inside `UI.Render()`.
+  2. **Candidate B (`BackgroundPollerAtomicFlag`)**: Read `doc.HasExternalChange()` (`atomic.Bool`) updated every 1 s in `App`'s joined autosave worker loop.
+
+### 3. Empirical Benchmark Results (Host: Intel Core i5-7500 @ 3.40GHz, `-benchmem -count=5`)
+```
+BenchmarkUI_CommandPaletteFilter/Candidate_A_RegexpCompileCaseInsensitive-4   34446   34398 ns/op   3678 B/op   66 allocs/op
+BenchmarkUI_CommandPaletteFilter/Candidate_A_RegexpCompileCaseInsensitive-4   36304   36441 ns/op   3680 B/op   66 allocs/op
+BenchmarkUI_CommandPaletteFilter/Candidate_A_RegexpCompileCaseInsensitive-4   35700   34580 ns/op   3672 B/op   66 allocs/op
+BenchmarkUI_CommandPaletteFilter/Candidate_A_RegexpCompileCaseInsensitive-4   34848   35999 ns/op   3678 B/op   66 allocs/op
+BenchmarkUI_CommandPaletteFilter/Candidate_A_RegexpCompileCaseInsensitive-4   33747   38563 ns/op   3685 B/op   66 allocs/op
+
+BenchmarkUI_CommandPaletteFilter/Candidate_B_ZeroAllocFoldedSubsequence-4     721471   1845 ns/op      0 B/op    0 allocs/op
+BenchmarkUI_CommandPaletteFilter/Candidate_B_ZeroAllocFoldedSubsequence-4     638583   1971 ns/op      0 B/op    0 allocs/op
+BenchmarkUI_CommandPaletteFilter/Candidate_B_ZeroAllocFoldedSubsequence-4     612660   1835 ns/op      0 B/op    0 allocs/op
+BenchmarkUI_CommandPaletteFilter/Candidate_B_ZeroAllocFoldedSubsequence-4     663165   1921 ns/op      0 B/op    0 allocs/op
+BenchmarkUI_CommandPaletteFilter/Candidate_B_ZeroAllocFoldedSubsequence-4     723656   1758 ns/op      0 B/op    0 allocs/op
+
+BenchmarkApp_ExternalChangeCheck_SteadyFrame/Candidate_A_PerFrameOsStat-4      756090  1648 ns/op    288 B/op    2 allocs/op
+BenchmarkApp_ExternalChangeCheck_SteadyFrame/Candidate_A_PerFrameOsStat-4      707530  1676 ns/op    288 B/op    2 allocs/op
+BenchmarkApp_ExternalChangeCheck_SteadyFrame/Candidate_A_PerFrameOsStat-4      810777  1496 ns/op    288 B/op    2 allocs/op
+BenchmarkApp_ExternalChangeCheck_SteadyFrame/Candidate_A_PerFrameOsStat-4      799681  1555 ns/op    288 B/op    2 allocs/op
+BenchmarkApp_ExternalChangeCheck_SteadyFrame/Candidate_A_PerFrameOsStat-4      798367  1512 ns/op    288 B/op    2 allocs/op
+
+BenchmarkApp_ExternalChangeCheck_SteadyFrame/Candidate_B_BackgroundPollerAtomicFlag-4 1000000000 0.3536 ns/op 0 B/op 0 allocs/op
+BenchmarkApp_ExternalChangeCheck_SteadyFrame/Candidate_B_BackgroundPollerAtomicFlag-4 1000000000 0.3629 ns/op 0 B/op 0 allocs/op
+BenchmarkApp_ExternalChangeCheck_SteadyFrame/Candidate_B_BackgroundPollerAtomicFlag-4 1000000000 0.3581 ns/op 0 B/op 0 allocs/op
+BenchmarkApp_ExternalChangeCheck_SteadyFrame/Candidate_B_BackgroundPollerAtomicFlag-4 1000000000 0.3645 ns/op 0 B/op 0 allocs/op
+BenchmarkApp_ExternalChangeCheck_SteadyFrame/Candidate_B_BackgroundPollerAtomicFlag-4 1000000000 0.4066 ns/op 0 B/op 0 allocs/op
+```
+
+### 4. Decision & Comparative Analysis
+- **Command Palette Filter**: **Candidate B (`ZeroAllocFoldedSubsequence`)** runs in **1.85 µs** median vs **36.00 µs** for regex (**19.5x faster**) with **0 B/op and 0 allocs/op** (vs 3,678 B/op and 66 allocs/op).
+- **External Change Watcher**: **Candidate B (`BackgroundPollerAtomicFlag`)** runs in **0.36 ns** with **0 B/op and 0 syscalls** on the UI thread (**~4,280x faster** than per-frame `os.Stat` and immune to slow-disk/NFS stalls). Polling runs inside the existing joined `startAutoSaveLoop` goroutine so `App.Stop()` shuts it down cleanly with zero goroutine leaks.
+
+### 5. QA Gatekeeper Verdict (`[PERF-020]`..`[PERF-023]`)
+**APPROVED** by `[Agent-4: Red-Team Reviewer & QA Gatekeeper]` (2026-11-18):
+- All 4 batches verified with 5-run empirical benchmarks (`-benchmem -count=5`), isolated `BenchmarkUI_RenderSteadyFrame-4` regression check (`135,920–144,610 ns/op`, `2,033 B/op`, `64 allocs/op` vs `8.33 ms` 120Hz budget), `go build ./...`, `go test -race -count=1 ./...`, `go vet ./...`, `go mod verify`, `python3 scripts/check-assets.py`, and isolated Xvfb native GUI + IPC + WAL crash-recovery smoke verification (`scripts/gui-smoke.py`).
+
+## [PERF-024] Tab drop target and workspace recovery
+
+Dropping onto a tab moves the dragged document to that tab's previous index. This makes the visible title a reliable target in either direction and lets the insertion marker use the same direction as the move. The app reuses its in-place move and preserves the selected document by identity. Save confirmation at app exit saves the requested document directly, keeping the order and selection for the final checkpoint.
+
+Five measurements on the Intel Core i5-7500 with `-benchmem -count=5`:
+
+| Benchmark | ns/op across five runs | B/op | allocs/op |
+| --- | --- | ---: | ---: |
+| Move 24 tabs, clone slice | 167.6, 161.0, 349.8, 178.8, 157.9 | 192 | 1 |
+| Move 24 tabs, shift in place | 10.77, 10.78, 11.08, 10.87, 10.80 | 0 | 0 |
+| Production steady UI frame | 150170, 161271, 152213, 153053, 149553 | 2226 | 72 |
+
+The in-place move varied by 0.31 ns/op across runs. The clone results included a 349.8 ns/op outlier. The measured steady frame median was 152.2 µs, with a range of 149.6–161.3 µs and 72 allocations per frame. The move microbenchmark excludes WAL I/O, and the steady frame benchmark excludes active dragging.
+
+Agent-4 approved the correctness changes after build and race tests. Isolated X11 testing exercised both drag directions, final-tab close through the button and keyboard, recovery with a missing clean file, and draft recovery after a native window close.
+
+The full update review also verified three persistence fixes. Save on close uses the same line-ending and save settings as a normal save. Session checkpoints can read line endings and caret metadata while a large file is loading. Settings updates serialize the disk write and publish the new version after it succeeds. Agent-4 reproduced each defect before the fix and reran the reproductions under the race detector.

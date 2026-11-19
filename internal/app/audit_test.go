@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"gpad/internal/buffer"
 	"gpad/internal/session"
@@ -197,6 +198,43 @@ func TestAuditMissingDraftPreservesWAL(t *testing.T) {
 	}
 }
 
+func TestAuditMissingCleanFileDoesNotBlockSessionSave(t *testing.T) {
+	dir := t.TempDir()
+	m, err := session.NewManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = m.SaveSnapshot(session.SessionState{
+		ActiveIndex: 1,
+		Tabs: []session.TabSession{
+			{ID: "missing", Title: "missing", Path: filepath.Join(dir, "missing")},
+			{ID: "draft", Title: "draft", IsDirty: true, Content: "recovered"},
+			{ID: "other", Title: "other", IsDirty: true, Content: "second draft"},
+		},
+	})
+	closeErr := m.Close()
+	if err != nil || closeErr != nil {
+		t.Fatalf("prepare prior session: save=%v close=%v", err, closeErr)
+	}
+
+	a := NewAppWithSessionDir(dir)
+	t.Cleanup(a.Stop)
+	if len(a.Tabs) != 2 || a.ActiveTab != 0 || a.ActiveDocument().Content() != "recovered" {
+		t.Fatalf("restored %d tabs with active index %d", len(a.Tabs), a.ActiveTab)
+	}
+	a.NewTab("new draft", "saved after recovery")
+	a.Stop()
+	if err := a.SessionError(); err != nil {
+		t.Fatal(err)
+	}
+
+	b := NewAppWithSessionDir(dir)
+	t.Cleanup(b.Stop)
+	if len(b.Tabs) != 3 || b.ActiveTab != 2 || b.ActiveDocument().Content() != "saved after recovery" {
+		t.Fatalf("reopened %d tabs with active index %d", len(b.Tabs), b.ActiveTab)
+	}
+}
+
 func TestAuditAsyncLoadFailureCompletes(t *testing.T) {
 	a := &App{}
 	d := &buffer.Document{Loading: true, ReadyCh: make(chan struct{})}
@@ -208,6 +246,63 @@ func TestAuditAsyncLoadFailureCompletes(t *testing.T) {
 	case <-d.ReadyCh:
 	default:
 		t.Fatal("failure left readiness waiter blocked")
+	}
+}
+
+func TestAuditAsyncRestorePreservesSessionMetadata(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "large.txt")
+	if err := os.WriteFile(path, []byte("one\ntwo\n"+strings.Repeat("x", 5*1024*1024)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := session.NewManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	tab := session.TabSession{
+		ID: path, Path: path, Title: "large.txt",
+		CursorLine: 2, CursorCol: 2, CRLF: true, HasCRLF: true,
+	}
+	if err := m.SaveSnapshot(session.SessionState{Tabs: []session.TabSession{tab}}); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{SessionMgr: m}
+	if err := a.RestoreSession(); err != nil {
+		t.Fatal(err)
+	}
+	doc := a.ActiveDocument()
+	if doc == nil || doc.ReadyCh == nil {
+		t.Fatal("large document was not restored asynchronously")
+	}
+
+	// Publishing a checkpoint while the worker is active must retain the
+	// session metadata even if the on-disk line endings are different.
+	if err := a.SaveSession(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.LoadSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := got.Tabs[0]
+	if state.CursorLine != 2 || state.CursorCol != 2 || !state.HasCRLF || !state.CRLF {
+		t.Fatalf("checkpoint lost session metadata: %+v", state)
+	}
+
+	select {
+	case <-doc.ReadyCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("large document did not finish loading")
+	}
+	if err := doc.LoadingError(); err != nil {
+		t.Fatal(err)
+	}
+	if line, col := doc.CachedCaretPosition(); line != 2 || col != 2 {
+		t.Fatalf("cached caret is %d:%d", line, col)
+	}
+	if doc.Buffer.LineEnding() != "\r\n" || doc.IsDirty() {
+		t.Fatal("loaded buffer lost the session line ending or became dirty")
 	}
 }
 

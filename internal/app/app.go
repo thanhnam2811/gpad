@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"gpad/internal/fileio"
 	"gpad/internal/search"
 	"gpad/internal/session"
+	"gpad/internal/settings"
 )
 
 // CloseAction defines the user response to an unsaved tab close confirmation.
@@ -31,29 +33,44 @@ const (
 // CloseConfirmHandler is invoked when closing a modified document.
 type CloseConfirmHandler func(doc *buffer.Document) CloseAction
 
+const maxClosedTabs = 20
+
+// ClosedTabEntry remembers metadata (and small untitled text) for Ctrl+Shift+T reopen.
+type ClosedTabEntry struct {
+	Path       string
+	Title      string
+	Content    string
+	CursorLine int
+	CursorCol  int
+	CRLF       bool
+}
+
 // App manages global application state, tabs, and coordination across subsystems.
 type App struct {
-	mu             sync.Mutex
-	Tabs           []*buffer.Document
-	ActiveTab      int
-	SearchOpen     bool
-	SearchQuery    string
-	LastSearchQ    string
-	IsSearching    bool
-	SearchResults  search.Result
-	LastOpLatency  time.Duration
-	StatusMessage  string
-	SessionMgr     *session.Manager
-	SearchEngine   search.Engine
-	tabCounter     int
-	stopAutoSave   chan struct{}
-	autoSaveDone   chan struct{}
-	stopOnce       sync.Once
-	persistErr     error
-	sessionRetry   bool
-	shadowPaths    map[string]bool
-	restoreErr     error
-	OnConfirmClose CloseConfirmHandler
+	mu                   sync.Mutex
+	Tabs                 []*buffer.Document
+	ActiveTab            int
+	closedTabs           []ClosedTabEntry
+	SearchOpen           bool
+	SearchQuery          string
+	LastSearchQ          string
+	IsSearching          bool
+	SearchResults        search.Result
+	LastOpLatency        time.Duration
+	StatusMessage        string
+	SessionMgr           *session.Manager
+	SettingsMgr          *settings.Manager
+	SearchEngine         search.Engine
+	tabCounter           int
+	stopAutoSave         chan struct{}
+	autoSaveDone         chan struct{}
+	stopOnce             sync.Once
+	persistErr           error
+	sessionRetry         bool
+	shadowPaths          map[string]bool
+	restoreErr           error
+	prunedCleanOnRestore bool
+	OnConfirmClose       CloseConfirmHandler
 
 	searchMu         sync.Mutex
 	searchTimer      *time.Timer
@@ -69,17 +86,36 @@ func NewApp() *App {
 		homeDir = "."
 	}
 	sessionDir := filepath.Join(homeDir, ".config", "gpad", "session")
-	return NewAppWithSessionDir(sessionDir)
+	return newAppWithPaths(sessionDir, defaultSettingsPath(homeDir))
+}
+
+func defaultSettingsPath(homeDir string) string {
+	legacy := filepath.Join(homeDir, ".config", "gpad", "settings.json")
+	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" && filepath.IsAbs(xdg) {
+		if _, err := os.Stat(legacy); err != nil {
+			return filepath.Join(xdg, "gpad", "settings.json")
+		}
+	}
+	return legacy
 }
 
 // NewAppWithSessionDir initializes App with custom session directory for clean isolation.
 func NewAppWithSessionDir(sessionDir string) *App {
+	return newAppWithPaths(sessionDir, filepath.Join(sessionDir, "settings.json"))
+}
+
+func newAppWithPaths(sessionDir, settingsPath string) *App {
 	sessMgr, managerErr := session.NewManager(sessionDir)
+	settMgr, settErr := settings.NewManager(settingsPath)
+	if settErr != nil {
+		log.Printf("gpad settings: %v", settErr)
+	}
 
 	a := &App{
 		Tabs:         make([]*buffer.Document, 0, 8),
 		ActiveTab:    0,
 		SessionMgr:   sessMgr,
+		SettingsMgr:  settMgr,
 		SearchEngine: search.NewAdaptiveSearchDispatcher(),
 		tabCounter:   0,
 		stopAutoSave: make(chan struct{}),
@@ -96,6 +132,8 @@ func NewAppWithSessionDir(sessionDir string) *App {
 	}
 	if len(a.Tabs) == 0 {
 		a.NewTab("", "")
+	} else if a.prunedCleanOnRestore && a.restoreErr == nil {
+		_ = a.persistSession()
 	}
 
 	// Start continuous background auto-save loop
@@ -104,16 +142,21 @@ func NewAppWithSessionDir(sessionDir string) *App {
 	return a
 }
 
-// startAutoSaveLoop periodically checks for buffer edits and persists drafts.
+// startAutoSaveLoop periodically checks for buffer edits and external disk updates.
 func (a *App) startAutoSaveLoop() {
 	defer close(a.autoSaveDone)
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 
+	tick := 0
 	for {
 		select {
 		case <-ticker.C:
 			a.CheckAutoSave()
+			tick++
+			if tick%2 == 0 {
+				a.CheckExternalChanges()
+			}
 		case <-a.stopAutoSave:
 			return
 		}
@@ -171,6 +214,9 @@ func (a *App) NewTab(title, content string) *buffer.Document {
 	}
 	id := fmt.Sprintf("doc-%d-%d", time.Now().UnixNano(), a.tabCounter)
 	doc := buffer.NewDocument(id, title, content, "")
+	if content == "" && a.SettingsMgr != nil && a.SettingsMgr.Get().DefaultLineEnding == "crlf" {
+		doc.InitCRLF(true)
+	}
 	if content != "" {
 		doc.SetDirty(true)
 	}
@@ -182,6 +228,20 @@ func (a *App) NewTab(title, content string) *buffer.Document {
 	a.refreshDocumentSearch()
 	a.persistSession()
 	return doc
+}
+
+func (a *App) newBlankUntitledLocked() *buffer.Document {
+	a.tabCounter++
+	newDoc := buffer.NewDocument(
+		fmt.Sprintf("doc-%d-%d", time.Now().UnixNano(), a.tabCounter),
+		fmt.Sprintf("Untitled %d", a.tabCounter),
+		"",
+		"",
+	)
+	if a.SettingsMgr != nil && a.SettingsMgr.Get().DefaultLineEnding == "crlf" {
+		newDoc.InitCRLF(true)
+	}
+	return newDoc
 }
 
 // shadowDraftDir returns the directory where heavy file draft changes are persisted.
@@ -212,18 +272,13 @@ func (a *App) CloseTab(index int) bool {
 		case CloseActionCancel:
 			return false
 		case CloseActionSave:
-			if doc.IsLoading() || doc.LoadingError() != nil {
+			if doc.Path == "" || doc.IsLoading() || doc.LoadingError() != nil {
 				return false
 			}
-			if doc.Path != "" {
-				if err := fileio.SaveFile(doc.Path, []byte(doc.Content())); err != nil {
-					return false
-				}
-				doc.MarkSaved()
-			} else {
-				// Untitled document requires explicit path
+			if err := a.writeDocumentToPath(doc, doc.Path); err != nil {
 				return false
 			}
+			doc.MarkSaved()
 		case CloseActionDiscard:
 			// User chose to discard unsaved changes
 			// Draft cleanup follows successful checkpoint publication.
@@ -238,10 +293,15 @@ func (a *App) CloseTab(index int) bool {
 	}
 
 	// Draft cleanup follows successful checkpoint publication.
-	a.Tabs = append(a.Tabs[:index], a.Tabs[index+1:]...)
+	a.recordClosedTabLocked(doc)
+	if index < a.ActiveTab {
+		a.ActiveTab--
+	}
+	copy(a.Tabs[index:], a.Tabs[index+1:])
+	a.Tabs[len(a.Tabs)-1] = nil
+	a.Tabs = a.Tabs[:len(a.Tabs)-1]
 	if len(a.Tabs) == 0 {
-		a.tabCounter++
-		newDoc := buffer.NewDocument(fmt.Sprintf("doc-%d", a.tabCounter), fmt.Sprintf("Untitled %d", a.tabCounter), "", "")
+		newDoc := a.newBlankUntitledLocked()
 		a.Tabs = append(a.Tabs, newDoc)
 		a.ActiveTab = 0
 		a.mu.Unlock()
@@ -252,12 +312,236 @@ func (a *App) CloseTab(index int) bool {
 
 	if a.ActiveTab >= len(a.Tabs) {
 		a.ActiveTab = len(a.Tabs) - 1
+	} else if a.ActiveTab < 0 {
+		a.ActiveTab = 0
 	}
 	a.mu.Unlock()
 
 	a.refreshDocumentSearch()
 	a.persistSession()
 	return true
+}
+
+func (a *App) recordClosedTabLocked(doc *buffer.Document) {
+	if doc == nil || doc.IsLoading() || doc.LoadingError() != nil {
+		return
+	}
+	if doc.Path == "" && doc.Len() == 0 {
+		return
+	}
+	if doc.Path == "" && doc.Len() >= 2*1024*1024 {
+		return
+	}
+	line, col := doc.CachedCaretPosition()
+	crlf, _ := doc.SessionCRLF()
+	content := ""
+	if doc.Path == "" {
+		content = doc.SerializedString()
+	}
+	entry := ClosedTabEntry{
+		Path:       doc.Path,
+		Title:      doc.Title,
+		Content:    content,
+		CursorLine: line,
+		CursorCol:  col,
+		CRLF:       crlf,
+	}
+	if len(a.closedTabs) >= maxClosedTabs {
+		copy(a.closedTabs, a.closedTabs[1:])
+		a.closedTabs[len(a.closedTabs)-1] = entry
+		return
+	}
+	a.closedTabs = append(a.closedTabs, entry)
+}
+
+// ReopenClosedTab restores the most recently closed tab (Ctrl+Shift+T).
+func (a *App) ReopenClosedTab() (*buffer.Document, error) {
+	a.mu.Lock()
+	if len(a.closedTabs) == 0 {
+		a.mu.Unlock()
+		return nil, nil
+	}
+	entry := a.closedTabs[len(a.closedTabs)-1]
+	a.closedTabs = a.closedTabs[:len(a.closedTabs)-1]
+	a.mu.Unlock()
+
+	if entry.Path != "" {
+		if _, err := os.Stat(entry.Path); err == nil {
+			if err := a.OpenFile(entry.Path); err != nil {
+				return nil, err
+			}
+			doc := a.ActiveDocument()
+			if doc != nil && entry.CursorLine > 0 && !doc.IsLoading() && doc.State != nil {
+				doc.State.GoTo(editor.Pos{Line: entry.CursorLine - 1, Col: max(0, entry.CursorCol-1)})
+				doc.CaretPosition()
+			}
+			return doc, nil
+		}
+	}
+
+	doc := a.NewTab(entry.Title, entry.Content)
+	doc.InitCRLF(entry.CRLF)
+	if entry.Content == "" {
+		doc.SetDirty(false)
+	}
+	if entry.CursorLine > 0 && doc.State != nil {
+		doc.State.GoTo(editor.Pos{Line: entry.CursorLine - 1, Col: max(0, entry.CursorCol-1)})
+		doc.CaretPosition()
+	}
+	return doc, nil
+}
+
+// RecentFiles returns the most-recently-used file paths stored in Settings.
+func (a *App) RecentFiles() []string {
+	if a.SettingsMgr == nil {
+		return nil
+	}
+	return a.SettingsMgr.Get().RecentFiles
+}
+
+// ClearRecentFiles removes all recent file entries from Settings.
+func (a *App) ClearRecentFiles() error {
+	if a.SettingsMgr == nil {
+		return nil
+	}
+	return a.SettingsMgr.ClearRecent()
+}
+
+func (a *App) recordRecent(path string) {
+	if a.SettingsMgr != nil && path != "" {
+		_ = a.SettingsMgr.AddRecent(path)
+	}
+}
+
+// CheckExternalChanges polls open file-backed tabs for on-disk modifications (PERF-023).
+func (a *App) CheckExternalChanges() {
+	type target struct {
+		doc  *buffer.Document
+		path string
+		mod  int64
+		size int64
+	}
+	a.mu.Lock()
+	targets := make([]target, 0, len(a.Tabs))
+	for _, doc := range a.Tabs {
+		if doc == nil || doc.Path == "" || doc.IsLoading() || doc.LoadingError() != nil || doc.HasExternalChange() {
+			continue
+		}
+		if mod, size, ok := doc.DiskStat(); ok {
+			targets = append(targets, target{doc: doc, path: doc.Path, mod: mod, size: size})
+		}
+	}
+	a.mu.Unlock()
+
+	for _, t := range targets {
+		fi, err := os.Stat(t.path)
+		if err != nil {
+			continue
+		}
+		if fi.ModTime().UnixNano() != t.mod || fi.Size() != t.size {
+			t.doc.MarkExternalChangeIfStatMatches(t.mod, t.size)
+		}
+	}
+}
+
+// ReloadDocument reloads doc from its disk path, resetting buffer and disk baseline stat.
+func (a *App) ReloadDocument(doc *buffer.Document) error {
+	if doc == nil || doc.Path == "" || doc.IsLoading() {
+		return fmt.Errorf("no file path to reload")
+	}
+	fi, err := os.Stat(doc.Path)
+	if err != nil {
+		return err
+	}
+	payload, err := fileio.LoadFile(doc.Path)
+	if err != nil {
+		return err
+	}
+	defer payload.Close()
+
+	str := unsafe.String(unsafe.SliceData(payload.Data), len(payload.Data))
+	doc.Buffer.Reset(str)
+	doc.InitCRLF(doc.Buffer.LineEnding() == "\r\n")
+	doc.RecordDiskStat(fi)
+	doc.MarkSaved()
+
+	a.refreshDocumentSearch()
+	return a.persistSession()
+}
+
+// FindTabIndexByID locates a document tab by its ID.
+func (a *App) FindTabIndexByID(id string) (int, *buffer.Document) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for i, doc := range a.Tabs {
+		if doc != nil && doc.ID == id {
+			return i, doc
+		}
+	}
+	return -1, nil
+}
+
+// ForceCloseTabsByIDs removes all tabs matching ids using in-place compaction
+// and persists a single WAL checkpoint (PERF-020).
+func (a *App) ForceCloseTabsByIDs(ids []string) int {
+	if len(ids) == 0 {
+		return 0
+	}
+	removeSet := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if id != "" {
+			removeSet[id] = struct{}{}
+		}
+	}
+	if len(removeSet) == 0 {
+		return 0
+	}
+
+	a.mu.Lock()
+	var activeDoc *buffer.Document
+	if a.ActiveTab >= 0 && a.ActiveTab < len(a.Tabs) {
+		activeDoc = a.Tabs[a.ActiveTab]
+	}
+	origLen := len(a.Tabs)
+	writeIdx := 0
+	newActiveIdx := -1
+	for _, d := range a.Tabs {
+		if d != nil {
+			if _, drop := removeSet[d.ID]; drop {
+				a.recordClosedTabLocked(d)
+				continue
+			}
+		}
+		if d == activeDoc && activeDoc != nil {
+			newActiveIdx = writeIdx
+		}
+		a.Tabs[writeIdx] = d
+		writeIdx++
+	}
+	closed := origLen - writeIdx
+	for j := writeIdx; j < origLen; j++ {
+		a.Tabs[j] = nil
+	}
+	a.Tabs = a.Tabs[:writeIdx]
+
+	if len(a.Tabs) == 0 {
+		newDoc := a.newBlankUntitledLocked()
+		a.Tabs = append(a.Tabs, newDoc)
+		a.ActiveTab = 0
+	} else if newActiveIdx >= 0 {
+		a.ActiveTab = newActiveIdx
+	} else if a.ActiveTab >= len(a.Tabs) {
+		a.ActiveTab = len(a.Tabs) - 1
+	} else if a.ActiveTab < 0 {
+		a.ActiveTab = 0
+	}
+	a.mu.Unlock()
+
+	if closed > 0 {
+		a.refreshDocumentSearch()
+		a.persistSession()
+	}
+	return closed
 }
 
 // SwitchTab changes active tab index.
@@ -296,6 +580,172 @@ func (a *App) PrevTab() {
 	a.persistSession()
 }
 
+// MoveTab reorders a tab from fromIdx to toIdx in-place using overlapping slice copy (PERF-024)
+// and updates ActiveTab and session state.
+func (a *App) MoveTab(fromIdx, toIdx int) bool {
+	a.mu.Lock()
+	n := len(a.Tabs)
+	if n <= 1 || fromIdx < 0 || fromIdx >= n {
+		a.mu.Unlock()
+		return false
+	}
+	if toIdx < 0 {
+		toIdx = 0
+	} else if toIdx >= n {
+		toIdx = n - 1
+	}
+	if fromIdx == toIdx {
+		a.mu.Unlock()
+		return false
+	}
+
+	moved := a.Tabs[fromIdx]
+	var activeDoc *buffer.Document
+	if a.ActiveTab >= 0 && a.ActiveTab < n {
+		activeDoc = a.Tabs[a.ActiveTab]
+	}
+
+	if fromIdx < toIdx {
+		copy(a.Tabs[fromIdx:toIdx], a.Tabs[fromIdx+1:toIdx+1])
+	} else {
+		copy(a.Tabs[toIdx+1:fromIdx+1], a.Tabs[toIdx:fromIdx])
+	}
+	a.Tabs[toIdx] = moved
+
+	if activeDoc != nil {
+		switch {
+		case activeDoc == moved:
+			a.ActiveTab = toIdx
+		case fromIdx < toIdx && a.ActiveTab > fromIdx && a.ActiveTab <= toIdx:
+			a.ActiveTab--
+		case fromIdx > toIdx && a.ActiveTab >= toIdx && a.ActiveTab < fromIdx:
+			a.ActiveTab++
+		}
+	}
+	a.mu.Unlock()
+
+	_ = a.persistSession()
+	return true
+}
+
+// MoveActiveTabLeft swaps the active tab one slot to the left.
+func (a *App) MoveActiveTabLeft() bool {
+	a.mu.Lock()
+	idx := a.ActiveTab
+	a.mu.Unlock()
+	if idx <= 0 {
+		return false
+	}
+	return a.MoveTab(idx, idx-1)
+}
+
+// MoveActiveTabRight swaps the active tab one slot to the right.
+func (a *App) MoveActiveTabRight() bool {
+	a.mu.Lock()
+	idx := a.ActiveTab
+	n := len(a.Tabs)
+	a.mu.Unlock()
+	if idx < 0 || idx >= n-1 {
+		return false
+	}
+	return a.MoveTab(idx, idx+1)
+}
+
+// MoveTabByID reorders the tab identified by docID relative to targetID.
+// When targetID is empty, the tab moves to the end of the tab strip.
+func (a *App) MoveTabByID(docID, targetID string, insertAfter bool) bool {
+	if docID == "" {
+		return false
+	}
+	a.mu.Lock()
+	n := len(a.Tabs)
+	if n <= 1 {
+		a.mu.Unlock()
+		return false
+	}
+	fromIdx := -1
+	targetIdx := -1
+	for i, d := range a.Tabs {
+		if d == nil {
+			continue
+		}
+		if d.ID == docID {
+			fromIdx = i
+		}
+		if targetID != "" && d.ID == targetID {
+			targetIdx = i
+		}
+	}
+	a.mu.Unlock()
+
+	if fromIdx < 0 {
+		return false
+	}
+	if targetID == "" {
+		return a.MoveTab(fromIdx, n-1)
+	}
+	if targetIdx < 0 || fromIdx == targetIdx {
+		return false
+	}
+	insertBefore := targetIdx
+	if insertAfter {
+		insertBefore = targetIdx + 1
+	}
+	if insertBefore == fromIdx || insertBefore == fromIdx+1 {
+		return false
+	}
+	toIdx := insertBefore
+	if fromIdx < insertBefore {
+		toIdx = insertBefore - 1
+	}
+	return a.MoveTab(fromIdx, toIdx)
+}
+
+func (a *App) closeTargets(targets []*buffer.Document) {
+	if len(targets) == 0 {
+		return
+	}
+	a.mu.Lock()
+	handler := a.OnConfirmClose
+	a.mu.Unlock()
+
+	idsToClose := make([]string, 0, len(targets))
+	for _, doc := range targets {
+		if doc == nil {
+			continue
+		}
+		if doc.IsDirty() && handler != nil {
+			action := handler(doc)
+			switch action {
+			case CloseActionCancel:
+				if len(idsToClose) > 0 {
+					a.ForceCloseTabsByIDs(idsToClose)
+				}
+				return
+			case CloseActionSave:
+				if doc.IsLoading() || doc.LoadingError() != nil || doc.Path == "" {
+					if len(idsToClose) > 0 {
+						a.ForceCloseTabsByIDs(idsToClose)
+					}
+					return
+				}
+				if err := a.writeDocumentToPath(doc, doc.Path); err != nil {
+					if len(idsToClose) > 0 {
+						a.ForceCloseTabsByIDs(idsToClose)
+					}
+					return
+				}
+				doc.MarkSaved()
+			case CloseActionDiscard:
+			}
+		}
+		idsToClose = append(idsToClose, doc.ID)
+	}
+	if len(idsToClose) > 0 {
+		a.ForceCloseTabsByIDs(idsToClose)
+	}
+}
+
 // CloseOtherTabs closes all tabs except the tab at index.
 func (a *App) CloseOtherTabs(index int) {
 	a.mu.Lock()
@@ -304,44 +754,75 @@ func (a *App) CloseOtherTabs(index int) {
 		return
 	}
 	target := a.Tabs[index]
+	targets := make([]*buffer.Document, 0, len(a.Tabs)-1)
+	for _, d := range a.Tabs {
+		if d != target {
+			targets = append(targets, d)
+		}
+	}
 	a.mu.Unlock()
 
-	for i := len(a.Tabs) - 1; i >= 0; i-- {
-		a.mu.Lock()
-		if i >= len(a.Tabs) {
-			a.mu.Unlock()
-			continue
-		}
-		doc := a.Tabs[i]
-		a.mu.Unlock()
-		if doc == target {
-			continue
-		}
-		a.CloseTab(i)
-	}
+	a.closeTargets(targets)
 }
 
 // CloseTabsToRight closes all tabs positioned to the right of index.
 func (a *App) CloseTabsToRight(index int) {
 	a.mu.Lock()
-	total := len(a.Tabs)
-	a.mu.Unlock()
-	for i := total - 1; i > index; i-- {
-		a.CloseTab(i)
+	if index < -1 || index >= len(a.Tabs)-1 {
+		a.mu.Unlock()
+		return
 	}
+	targets := make([]*buffer.Document, len(a.Tabs)-(index+1))
+	copy(targets, a.Tabs[index+1:])
+	a.mu.Unlock()
+
+	a.closeTargets(targets)
+}
+
+// CloseTabsToLeft closes all tabs positioned to the left of index.
+func (a *App) CloseTabsToLeft(index int) {
+	a.mu.Lock()
+	if index <= 0 || index >= len(a.Tabs) {
+		a.mu.Unlock()
+		return
+	}
+	targets := make([]*buffer.Document, index)
+	copy(targets, a.Tabs[:index])
+	a.mu.Unlock()
+
+	a.closeTargets(targets)
+}
+
+// CloseUnmodifiedTabs closes all tabs that do not have unsaved modifications.
+func (a *App) CloseUnmodifiedTabs() {
+	a.mu.Lock()
+	targets := make([]*buffer.Document, 0, len(a.Tabs))
+	for _, d := range a.Tabs {
+		if d != nil && !d.IsDirty() {
+			targets = append(targets, d)
+		}
+	}
+	if len(targets) == 1 && len(a.Tabs) == 1 && targets[0].Path == "" && targets[0].Len() == 0 {
+		a.mu.Unlock()
+		return
+	}
+	a.mu.Unlock()
+
+	a.closeTargets(targets)
 }
 
 // CloseAllTabs resets tabs to a single blank Untitled document, respecting confirmations.
 func (a *App) CloseAllTabs() {
-	for len(a.Tabs) > 0 {
-		origLen := len(a.Tabs)
-		if !a.CloseTab(len(a.Tabs) - 1) {
-			break
-		}
-		if len(a.Tabs) == 1 && a.Tabs[0].Path == "" && !a.Tabs[0].IsDirty() && origLen == 1 {
-			break
-		}
+	a.mu.Lock()
+	if len(a.Tabs) == 1 && a.Tabs[0] != nil && a.Tabs[0].Path == "" && !a.Tabs[0].IsDirty() {
+		a.mu.Unlock()
+		return
 	}
+	targets := make([]*buffer.Document, len(a.Tabs))
+	copy(targets, a.Tabs)
+	a.mu.Unlock()
+
+	a.closeTargets(targets)
 }
 
 // CopyFilePath copies the active document's path or title to clipboard.
@@ -391,8 +872,9 @@ func (a *App) OpenFile(path string) error {
 		if t != nil && t.Path == path {
 			a.ActiveTab = idx
 			a.mu.Unlock()
+			a.recordRecent(path)
 			a.refreshDocumentSearch()
-			return nil
+			return a.persistSession()
 		}
 	}
 	a.mu.Unlock()
@@ -410,6 +892,7 @@ func (a *App) OpenFile(path string) error {
 			LoadingSize: size,
 			ReadyCh:     make(chan struct{}),
 		}
+		doc.RecordDiskStat(fi)
 
 		a.mu.Lock()
 		if len(a.Tabs) == 1 && a.Tabs[0].Path == "" && !a.Tabs[0].IsDirty() && a.Tabs[0].Len() == 0 {
@@ -421,6 +904,7 @@ func (a *App) OpenFile(path string) error {
 		}
 		a.mu.Unlock()
 
+		a.recordRecent(path)
 		a.refreshDocumentSearch()
 		sessionErr := a.persistSession()
 
@@ -445,6 +929,7 @@ func (a *App) OpenFile(path string) error {
 
 	str := unsafe.String(unsafe.SliceData(payload.Data), len(payload.Data))
 	doc := buffer.NewDocument(path, title, str, path)
+	doc.RecordDiskStat(fi)
 
 	a.mu.Lock()
 	if len(a.Tabs) == 1 && a.Tabs[0].Path == "" && !a.Tabs[0].IsDirty() && a.Tabs[0].Len() == 0 {
@@ -458,20 +943,41 @@ func (a *App) OpenFile(path string) error {
 	a.LastOpLatency = time.Since(start)
 	a.mu.Unlock()
 
+	a.recordRecent(path)
 	a.refreshDocumentSearch()
 	return a.persistSession()
 }
 
+func (a *App) writeDocumentToPath(doc *buffer.Document, targetPath string) error {
+	if a.SettingsMgr != nil {
+		cfg := a.SettingsMgr.Get()
+		doc.ApplySaveTransforms(cfg.TrimTrailingOnSave, cfg.EnsureFinalNewline)
+	}
+	if err := fileio.SaveStream(targetPath, func(w io.Writer) error {
+		_, err := doc.WriteSerialized(w)
+		return err
+	}); err != nil {
+		return err
+	}
+	if fi, err := os.Stat(targetPath); err == nil {
+		doc.RecordDiskStat(fi)
+	}
+	return nil
+}
+
 // SaveActiveFile saves the currently active document to disk.
 func (a *App) SaveActiveFile() error {
-	doc := a.ActiveDocument()
+	return a.SaveDocument(a.ActiveDocument())
+}
+
+// SaveDocument writes doc to its existing disk Path, marks it saved, and updates session state.
+func (a *App) SaveDocument(doc *buffer.Document) error {
 	if doc == nil || doc.Path == "" || doc.IsLoading() || doc.LoadingError() != nil {
 		return fmt.Errorf("no target file path specified")
 	}
 
 	start := time.Now()
-	content := doc.Content()
-	if err := fileio.SaveFile(doc.Path, []byte(content)); err != nil {
+	if err := a.writeDocumentToPath(doc, doc.Path); err != nil {
 		return err
 	}
 	doc.MarkSaved()
@@ -483,16 +989,58 @@ func (a *App) SaveActiveFile() error {
 	return a.persistSession()
 }
 
+// SaveAllDirty saves every dirty document that has a disk path in a single session
+// checkpoint and returns any dirty untitled documents that require Save As.
+func (a *App) SaveAllDirty() ([]*buffer.Document, error) {
+	a.mu.Lock()
+	tabs := make([]*buffer.Document, len(a.Tabs))
+	copy(tabs, a.Tabs)
+	a.mu.Unlock()
+
+	start := time.Now()
+	var untitled []*buffer.Document
+	savedAny := false
+	for _, doc := range tabs {
+		if doc == nil || doc.IsLoading() || doc.LoadingError() != nil || !doc.IsDirty() {
+			continue
+		}
+		if doc.Path == "" {
+			untitled = append(untitled, doc)
+			continue
+		}
+		if err := a.writeDocumentToPath(doc, doc.Path); err != nil {
+			if savedAny {
+				_ = a.persistSession()
+			}
+			return untitled, err
+		}
+		doc.MarkSaved()
+		savedAny = true
+	}
+	if savedAny {
+		a.mu.Lock()
+		a.LastOpLatency = time.Since(start)
+		a.mu.Unlock()
+		if err := a.persistSession(); err != nil {
+			return untitled, err
+		}
+	}
+	return untitled, nil
+}
+
 // SaveActiveFileAs saves the active document to a new target path.
 func (a *App) SaveActiveFileAs(targetPath string) error {
-	doc := a.ActiveDocument()
+	return a.SaveDocumentAs(a.ActiveDocument(), targetPath)
+}
+
+// SaveDocumentAs saves doc to a new path while preserving the active tab.
+func (a *App) SaveDocumentAs(doc *buffer.Document, targetPath string) error {
 	if doc == nil || doc.IsLoading() || doc.LoadingError() != nil {
 		return fmt.Errorf("no ready document to save")
 	}
 
 	start := time.Now()
-	content := doc.Content()
-	if err := fileio.SaveFile(targetPath, []byte(content)); err != nil {
+	if err := a.writeDocumentToPath(doc, targetPath); err != nil {
 		return err
 	}
 	a.mu.Lock()
@@ -502,6 +1050,7 @@ func (a *App) SaveActiveFileAs(targetPath string) error {
 	a.LastOpLatency = time.Since(start)
 	a.mu.Unlock()
 
+	a.recordRecent(targetPath)
 	return a.persistSession()
 }
 
@@ -534,9 +1083,9 @@ func (a *App) SaveSession() error {
 	}
 
 	state := session.SessionState{
-		ActiveIndex: a.ActiveTab,
-		Tabs:        make([]session.TabSession, len(a.Tabs)),
+		Tabs: make([]session.TabSession, 0, len(a.Tabs)),
 	}
+	activeIdx := a.ActiveTab
 
 	shadowDir := a.shadowDraftDir()
 	if err := os.MkdirAll(shadowDir, 0o700); err != nil {
@@ -548,21 +1097,32 @@ func (a *App) SaveSession() error {
 
 	for i, doc := range a.Tabs {
 		if doc == nil {
+			if i < a.ActiveTab && activeIdx > 0 {
+				activeIdx--
+			}
 			continue
 		}
+		loading := doc.IsLoading()
 		if err := doc.LoadingError(); err != nil {
-			return fmt.Errorf("load %s: %w", doc.Path, err)
+			if doc.IsDirty() {
+				return fmt.Errorf("load %s: %w", doc.Path, err)
+			}
+			if i < a.ActiveTab && activeIdx > 0 {
+				activeIdx--
+			}
+			continue
 		}
-		if doc.IsLoading() && doc.IsDirty() {
+		if loading && doc.IsDirty() {
 			return fmt.Errorf("draft %s still loading", doc.Title)
 		}
 		line, col := doc.CachedCaretPosition()
+		crlf, hasCRLF := doc.SessionCRLF()
 		content := ""
 		shadowPath := ""
 
 		if doc.IsDirty() || doc.Path == "" {
 			if doc.Len() < 2*1024*1024 {
-				content = doc.Content()
+				content = doc.SerializedString()
 			} else {
 				// Immutable draft generations keep the prior checkpoint valid
 				// until the WAL snapshot referencing this generation is durable.
@@ -574,13 +1134,16 @@ func (a *App) SaveSession() error {
 				if err := f.Close(); err != nil {
 					return err
 				}
-				if err := fileio.SaveFile(shadowPath, []byte(doc.Content())); err != nil {
+				if err := fileio.SaveStream(shadowPath, func(w io.Writer) error {
+					_, werr := doc.WriteSerialized(w)
+					return werr
+				}); err != nil {
 					return err
 				}
 			}
 		}
 
-		state.Tabs[i] = session.TabSession{
+		state.Tabs = append(state.Tabs, session.TabSession{
 			ID:         doc.ID,
 			Title:      doc.Title,
 			Path:       doc.Path,
@@ -589,7 +1152,17 @@ func (a *App) SaveSession() error {
 			CursorLine: line,
 			CursorCol:  col,
 			IsDirty:    doc.IsDirty(),
-		}
+			CRLF:       crlf,
+			HasCRLF:    hasCRLF,
+		})
+	}
+	switch {
+	case len(state.Tabs) == 0, activeIdx < 0:
+		state.ActiveIndex = 0
+	case activeIdx >= len(state.Tabs):
+		state.ActiveIndex = len(state.Tabs) - 1
+	default:
+		state.ActiveIndex = activeIdx
 	}
 
 	if err := a.SessionMgr.SaveSnapshot(state); err != nil {
@@ -639,8 +1212,10 @@ func (a *App) RestoreSession() (resultErr error) {
 	defer a.mu.Unlock()
 
 	a.Tabs = make([]*buffer.Document, 0, len(state.Tabs))
-	for _, t := range state.Tabs {
+	adjustedActive := state.ActiveIndex
+	for origIdx, t := range state.Tabs {
 		var doc *buffer.Document
+		var loadPath string
 
 		// Draft recovery is transactional: never silently fall back to the
 		// original file if unsaved content cannot be loaded.
@@ -651,7 +1226,7 @@ func (a *App) RestoreSession() (resultErr error) {
 			}
 			if fi.Size() > 5*1024*1024 {
 				doc = &buffer.Document{ID: t.ID, Path: t.Path, Title: t.Title, Encoding: "UTF-8", Dirty: true, Loading: true, LoadingSize: fi.Size(), ReadyCh: make(chan struct{})}
-				go a.loadDocument(t.ShadowPath, doc, t.CursorLine, t.CursorCol)
+				loadPath = t.ShadowPath
 			} else {
 				payload, err := fileio.LoadFile(t.ShadowPath)
 				if err != nil {
@@ -665,7 +1240,7 @@ func (a *App) RestoreSession() (resultErr error) {
 		}
 
 		// Case 2: Clean file on disk whose content was omitted from WAL
-		if doc == nil && !t.IsDirty && t.Path != "" && t.Content == "" {
+		if doc == nil && !t.IsDirty && t.ShadowPath == "" && t.Path != "" && t.Content == "" {
 			if fi, err := os.Stat(t.Path); err == nil && fi.Size() > 5*1024*1024 {
 				// Large file: restore tab metadata instantly, load rope in background
 				doc = &buffer.Document{
@@ -677,16 +1252,22 @@ func (a *App) RestoreSession() (resultErr error) {
 					LoadingSize: fi.Size(),
 					ReadyCh:     make(chan struct{}),
 				}
-				go a.loadDocument(t.Path, doc, t.CursorLine, t.CursorCol)
+				loadPath = t.Path
 			} else {
 				payload, err := fileio.LoadFile(t.Path)
 				if err != nil {
-					return fmt.Errorf("restore file %s: %w", t.Path, err)
+					log.Printf("gpad session: skipping unavailable clean file %s: %v", t.Path, err)
+					a.prunedCleanOnRestore = true
+					if origIdx < state.ActiveIndex && adjustedActive > 0 {
+						adjustedActive--
+					}
+					continue
 				}
-				if err == nil {
-					str := unsafe.String(unsafe.SliceData(payload.Data), len(payload.Data))
-					doc = buffer.NewDocument(t.Path, t.Title, str, t.Path)
-					_ = payload.Close()
+				str := unsafe.String(unsafe.SliceData(payload.Data), len(payload.Data))
+				doc = buffer.NewDocument(t.Path, t.Title, str, t.Path)
+				_ = payload.Close()
+				if fi, serr := os.Stat(t.Path); serr == nil {
+					doc.RecordDiskStat(fi)
 				}
 			}
 		}
@@ -695,20 +1276,31 @@ func (a *App) RestoreSession() (resultErr error) {
 			doc = buffer.NewDocument(t.ID, t.Title, t.Content, t.Path)
 		}
 
+		if loadPath != "" {
+			doc.InitLoadingSession(t.CursorLine, t.CursorCol, t.CRLF, t.HasCRLF)
+			a.Tabs = append(a.Tabs, doc)
+			go a.loadDocument(loadPath, doc, t.CursorLine, t.CursorCol)
+			continue
+		}
+
+		if t.HasCRLF {
+			doc.InitCRLF(t.CRLF)
+		}
+
 		if t.IsDirty || t.ShadowPath != "" {
 			doc.SetDirty(true)
 		} else {
 			doc.MarkSaved()
 		}
-		if t.CursorLine > 0 && !doc.IsLoading() && doc.State != nil {
+		if t.CursorLine > 0 && doc.State != nil {
 			doc.State.GoTo(editor.Pos{Line: t.CursorLine - 1, Col: max(0, t.CursorCol-1)})
 			doc.CaretPosition()
 		}
 		a.Tabs = append(a.Tabs, doc)
 	}
 
-	if state.ActiveIndex >= 0 && state.ActiveIndex < len(a.Tabs) {
-		a.ActiveTab = state.ActiveIndex
+	if adjustedActive >= 0 && adjustedActive < len(a.Tabs) {
+		a.ActiveTab = adjustedActive
 	} else {
 		a.ActiveTab = 0
 	}
@@ -918,6 +1510,11 @@ func (a *App) loadDocument(path string, doc *buffer.Document, line, col int) {
 	st := &editor.State{Buffer: buf}
 	if line > 0 {
 		st.GoTo(editor.Pos{Line: line - 1, Col: max(0, col-1)})
+	}
+	if path == doc.Path {
+		if fi, serr := os.Stat(path); serr == nil {
+			doc.RecordDiskStat(fi)
+		}
 	}
 	doc.SetBufferReady(buf, st)
 }

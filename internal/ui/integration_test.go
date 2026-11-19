@@ -138,3 +138,35 @@ func TestSaveConfirmationRejectsShiftedTab(t *testing.T) {
 		t.Fatal("changed tabs after rejecting stale confirmation")
 	}
 }
+
+func TestDragTabToTitleCenter(t *testing.T) {
+	application := newTestApp(t)
+	left := application.ActiveDocument()
+	right := application.NewTab("right.txt", "")
+	gui := NewUI(application)
+	tester := ui.NewTester(gui.Render, 960, 680)
+	tester.Frame()
+
+	for _, targetIndex := range []int{1, 0} {
+		from, ok := tester.Find(left.Title)
+		if !ok {
+			t.Fatalf("missing tab %q", left.Title)
+		}
+		to, ok := tester.Find(right.Title)
+		if !ok {
+			t.Fatalf("missing tab %q", right.Title)
+		}
+
+		tester.Press(from.X+from.W/2, from.Y+from.H/2)
+		tester.Move(to.X+to.W/2, to.Y+to.H/2)
+		tester.Release(to.X+to.W/2, to.Y+to.H/2)
+		tester.Frame()
+
+		if got := application.Tabs[targetIndex]; got != left {
+			t.Fatalf("tab at index %d is %q, want %q", targetIndex, got.Title, left.Title)
+		}
+		if application.ActiveDocument() != right {
+			t.Fatalf("drag changed the active tab")
+		}
+	}
+}

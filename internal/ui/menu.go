@@ -38,6 +38,13 @@ func BuildAppMenu(application *app.App, gui *UI, win *mygo.Window) *mygo.Menu {
 					},
 				},
 				{
+					Label:       "Reopen Closed Tab",
+					Accelerator: "CmdOrCtrl+Shift+T",
+					Click: func(item *mygo.MenuItem, w *mygo.Window) {
+						_, _ = application.ReopenClosedTab()
+					},
+				},
+				{
 					Label:       "Save",
 					Accelerator: "CmdOrCtrl+S",
 					Click: func(item *mygo.MenuItem, w *mygo.Window) {
@@ -80,30 +87,49 @@ func BuildAppMenu(application *app.App, gui *UI, win *mygo.Window) *mygo.Menu {
 						}
 					},
 				},
+				{
+					Label:       "Save All",
+					Accelerator: "CmdOrCtrl+Alt+S",
+					Click: func(item *mygo.MenuItem, w *mygo.Window) {
+						gui.SaveAllFiles()
+					},
+				},
 				mygo.Separator(),
 				{
 					Label:       "Close Tab",
 					Accelerator: "CmdOrCtrl+W",
 					Click: func(item *mygo.MenuItem, w *mygo.Window) {
-						application.CloseTab(application.ActiveTab)
+						gui.RequestCloseTab(application.ActiveTab)
 					},
 				},
 				{
 					Label: "Close Other Tabs",
 					Click: func(item *mygo.MenuItem, w *mygo.Window) {
-						application.CloseOtherTabs(application.ActiveTab)
+						gui.RequestCloseOtherTabs(application.ActiveTab)
+					},
+				},
+				{
+					Label: "Close Tabs to the Left",
+					Click: func(item *mygo.MenuItem, w *mygo.Window) {
+						gui.RequestCloseTabsToLeft(application.ActiveTab)
 					},
 				},
 				{
 					Label: "Close Tabs to the Right",
 					Click: func(item *mygo.MenuItem, w *mygo.Window) {
-						application.CloseTabsToRight(application.ActiveTab)
+						gui.RequestCloseTabsToRight(application.ActiveTab)
+					},
+				},
+				{
+					Label: "Close Unmodified Tabs",
+					Click: func(item *mygo.MenuItem, w *mygo.Window) {
+						gui.RequestCloseUnmodifiedTabs()
 					},
 				},
 				{
 					Label: "Close All Tabs",
 					Click: func(item *mygo.MenuItem, w *mygo.Window) {
-						application.CloseAllTabs()
+						gui.RequestCloseAllTabs()
 					},
 				},
 				mygo.Separator(),
@@ -111,7 +137,7 @@ func BuildAppMenu(application *app.App, gui *UI, win *mygo.Window) *mygo.Menu {
 					Label:       "Exit",
 					Accelerator: "CmdOrCtrl+Q",
 					Click: func(item *mygo.MenuItem, w *mygo.Window) {
-						mygo.App.Quit()
+						gui.RequestQuit()
 					},
 				},
 			},
@@ -280,6 +306,27 @@ func BuildAppMenu(application *app.App, gui *UI, win *mygo.Window) *mygo.Menu {
 						}
 					},
 				},
+				{
+					Label:       "Markdown Preview (Split)",
+					Accelerator: "CmdOrCtrl+Shift+V",
+					Click: func(item *mygo.MenuItem, w *mygo.Window) {
+						gui.ToggleMarkdownPreview()
+					},
+				},
+				{
+					Label:       "Markdown Preview (Full)",
+					Accelerator: "CmdOrCtrl+Alt+V",
+					Click: func(item *mygo.MenuItem, w *mygo.Window) {
+						gui.ToggleMarkdownPreviewFull()
+					},
+				},
+				{
+					Label:       "Command Palette...",
+					Accelerator: "CmdOrCtrl+Shift+P",
+					Click: func(item *mygo.MenuItem, w *mygo.Window) {
+						gui.OpenCommandPalette()
+					},
+				},
 				mygo.Separator(),
 				{
 					Label:       "Zoom In",
@@ -323,7 +370,7 @@ func BuildAppMenu(application *app.App, gui *UI, win *mygo.Window) *mygo.Menu {
 					Label: "Convert to LF (Unix)",
 					Click: func(item *mygo.MenuItem, w *mygo.Window) {
 						if doc := application.ActiveDocument(); doc != nil {
-							doc.CRLF = false
+							doc.SetCRLF(false)
 						}
 					},
 				},
@@ -331,7 +378,7 @@ func BuildAppMenu(application *app.App, gui *UI, win *mygo.Window) *mygo.Menu {
 					Label: "Convert to CRLF (Windows)",
 					Click: func(item *mygo.MenuItem, w *mygo.Window) {
 						if doc := application.ActiveDocument(); doc != nil {
-							doc.CRLF = true
+							doc.SetCRLF(true)
 						}
 					},
 				},

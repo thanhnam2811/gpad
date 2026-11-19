@@ -16,11 +16,17 @@ const (
 	ActionFileOpen        ActionID = "file.open"
 	ActionFileSave        ActionID = "file.save"
 	ActionFileSaveAs      ActionID = "file.saveAs"
-	ActionFileCloseTab    ActionID = "file.closeTab"
+	ActionFileSaveAll      ActionID = "file.saveAll"
+	ActionFileReopenClosed ActionID = "file.reopenClosed"
+	ActionFileCloseTab     ActionID = "file.closeTab"
 	ActionFileCloseOthers ActionID = "file.closeOthers"
+	ActionFileCloseLeft   ActionID = "file.closeLeft"
 	ActionFileCloseRight  ActionID = "file.closeRight"
+	ActionFileCloseClean  ActionID = "file.closeClean"
 	ActionFileCloseAll    ActionID = "file.closeAll"
 	ActionFileExit        ActionID = "file.exit"
+	ActionTabMoveLeft     ActionID = "tab.moveLeft"
+	ActionTabMoveRight    ActionID = "tab.moveRight"
 
 	ActionEditUndo          ActionID = "edit.undo"
 	ActionEditRedo          ActionID = "edit.redo"
@@ -39,16 +45,21 @@ const (
 	ActionSearchGoToLine      ActionID = "search.goToLine"
 	ActionSearchSelectMatches ActionID = "search.selectMatches"
 
-	ActionViewToggleWrap     ActionID = "view.toggleWrap"
-	ActionViewToggleLineNums ActionID = "view.toggleLineNumbers"
-	ActionViewZoomIn         ActionID = "view.zoomIn"
-	ActionViewZoomOut        ActionID = "view.zoomOut"
-	ActionViewZoomReset      ActionID = "view.zoomReset"
-	ActionViewFullScreen     ActionID = "view.fullScreen"
+	ActionViewToggleWrap          ActionID = "view.toggleWrap"
+	ActionViewToggleLineNums      ActionID = "view.toggleLineNumbers"
+	ActionViewMarkdownPreview     ActionID = "view.markdownPreview"
+	ActionViewMarkdownPreviewFull ActionID = "view.markdownPreviewFull"
+	ActionViewCommandPalette      ActionID = "view.commandPalette"
+	ActionViewZoomIn              ActionID = "view.zoomIn"
+	ActionViewZoomOut             ActionID = "view.zoomOut"
+	ActionViewZoomReset           ActionID = "view.zoomReset"
+	ActionViewFullScreen          ActionID = "view.fullScreen"
 
 	ActionDocConvertLF   ActionID = "doc.convertLF"
 	ActionDocConvertCRLF ActionID = "doc.convertCRLF"
 	ActionDocCopyPath    ActionID = "doc.copyPath"
+
+	ActionAppPreferences ActionID = "app.preferences"
 
 	ActionHelpAbout ActionID = "help.about"
 )
@@ -145,12 +156,38 @@ func formatKey(k ui.Key) string {
 		return "F3"
 	case ui.KeyF11:
 		return "F11"
+	case ui.KeyPageUp:
+		return "PgUp"
+	case ui.KeyPageDown:
+		return "PgDn"
 	case ui.KeyEnter:
 		return "Enter"
 	case ui.KeyEscape:
 		return "Esc"
 	case ui.Key0:
 		return "0"
+	case ui.Key1:
+		return "1"
+	case ui.Key2:
+		return "2"
+	case ui.Key3:
+		return "3"
+	case ui.Key4:
+		return "4"
+	case ui.Key5:
+		return "5"
+	case ui.Key6:
+		return "6"
+	case ui.Key7:
+		return "7"
+	case ui.Key8:
+		return "8"
+	case ui.Key9:
+		return "9"
+	case ui.KeyComma:
+		return ","
+	case ui.KeyPeriod:
+		return "."
 	case ui.KeySlash:
 		return "/"
 	case ui.KeyEqual:
@@ -162,6 +199,67 @@ func formatKey(k ui.Key) string {
 	default:
 		return ""
 	}
+}
+
+var nameToKey = map[string]ui.Key{
+	"A": ui.KeyA, "B": ui.KeyB, "C": ui.KeyC, "D": ui.KeyD, "E": ui.KeyE,
+	"F": ui.KeyF, "G": ui.KeyG, "H": ui.KeyH, "I": ui.KeyI, "J": ui.KeyJ,
+	"K": ui.KeyK, "L": ui.KeyL, "M": ui.KeyM, "N": ui.KeyN, "O": ui.KeyO,
+	"P": ui.KeyP, "Q": ui.KeyQ, "R": ui.KeyR, "S": ui.KeyS, "T": ui.KeyT,
+	"U": ui.KeyU, "V": ui.KeyV, "W": ui.KeyW, "X": ui.KeyX, "Y": ui.KeyY,
+	"Z": ui.KeyZ,
+	"0": ui.Key0, "1": ui.Key1, "2": ui.Key2, "3": ui.Key3, "4": ui.Key4,
+	"5": ui.Key5, "6": ui.Key6, "7": ui.Key7, "8": ui.Key8, "9": ui.Key9,
+	"F3": ui.KeyF3, "F11": ui.KeyF11,
+	"PGUP": ui.KeyPageUp, "PAGEUP": ui.KeyPageUp,
+	"PGDN": ui.KeyPageDown, "PAGEDOWN": ui.KeyPageDown,
+	"ENTER": ui.KeyEnter, "RETURN": ui.KeyEnter,
+	"ESC": ui.KeyEscape, "ESCAPE": ui.KeyEscape,
+	"TAB": ui.KeyTab, ",": ui.KeyComma, "COMMA": ui.KeyComma,
+	".": ui.KeyPeriod, "PERIOD": ui.KeyPeriod,
+	"/": ui.KeySlash, "SLASH": ui.KeySlash,
+	"+": ui.KeyEqual, "=": ui.KeyEqual, "EQUAL": ui.KeyEqual, "PLUS": ui.KeyEqual,
+	"-": ui.KeyMinus, "MINUS": ui.KeyMinus,
+}
+
+// ParseBinding parses a shortcut string such as "Ctrl+Shift+S" or "F11".
+func ParseBinding(s string) (Binding, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return Binding{}, nil
+	}
+	parts := strings.Split(s, "+")
+	var b Binding
+	for i, part := range parts {
+		token := strings.TrimSpace(part)
+		upper := strings.ToUpper(token)
+		// Allow trailing '+' as the "+" key when written like "Ctrl++"
+		if token == "" && i == len(parts)-1 && len(parts) >= 2 && parts[len(parts)-2] == "" {
+			b.Key = ui.KeyEqual
+			break
+		}
+		switch upper {
+		case "CTRL", "CONTROL", "CMD", "CMDORCTRL":
+			b.Mods |= ui.Cmd
+		case "ALT", "OPTION":
+			b.Mods |= ui.Alt
+		case "SHIFT":
+			b.Mods |= ui.Shift
+		default:
+			if i != len(parts)-1 {
+				return Binding{}, fmt.Errorf("unknown modifier %q in %q", token, s)
+			}
+			k, ok := nameToKey[upper]
+			if !ok {
+				return Binding{}, fmt.Errorf("unknown key %q in %q", token, s)
+			}
+			b.Key = k
+		}
+	}
+	if b.Key == 0 {
+		return Binding{}, fmt.Errorf("missing key in %q", s)
+	}
+	return b, nil
 }
 
 // ActionDef contains metadata for an action.
@@ -178,6 +276,7 @@ type Registry struct {
 	mu      sync.RWMutex
 	actions map[ActionID]*ActionDef
 	lookup  map[uint32]ActionID
+	ordered []ActionID
 }
 
 // NewRegistry initializes the registry with professional default keybindings.
@@ -192,10 +291,16 @@ func NewRegistry() *Registry {
 		{ID: ActionFileOpen, Title: "Open File...", Category: "File", Default: Binding{Mods: ui.Cmd, Key: ui.KeyO}},
 		{ID: ActionFileSave, Title: "Save", Category: "File", Default: Binding{Mods: ui.Cmd, Key: ui.KeyS}},
 		{ID: ActionFileSaveAs, Title: "Save As...", Category: "File", Default: Binding{Mods: ui.Cmd | ui.Shift, Key: ui.KeyS}},
+		{ID: ActionFileSaveAll, Title: "Save All", Category: "File", Default: Binding{Mods: ui.Cmd | ui.Alt, Key: ui.KeyS}},
+		{ID: ActionFileReopenClosed, Title: "Reopen Closed Tab", Category: "File", Default: Binding{Mods: ui.Cmd | ui.Shift, Key: ui.KeyT}},
 		{ID: ActionFileCloseTab, Title: "Close Tab", Category: "File", Default: Binding{Mods: ui.Cmd, Key: ui.KeyW}},
 		{ID: ActionFileCloseOthers, Title: "Close Other Tabs", Category: "File"},
+		{ID: ActionFileCloseLeft, Title: "Close Tabs to the Left", Category: "File"},
 		{ID: ActionFileCloseRight, Title: "Close Tabs to the Right", Category: "File"},
+		{ID: ActionFileCloseClean, Title: "Close Unmodified Tabs", Category: "File"},
 		{ID: ActionFileCloseAll, Title: "Close All Tabs", Category: "File"},
+		{ID: ActionTabMoveLeft, Title: "Move Tab Left", Category: "File", Default: Binding{Mods: ui.Cmd | ui.Shift, Key: ui.KeyPageUp}},
+		{ID: ActionTabMoveRight, Title: "Move Tab Right", Category: "File", Default: Binding{Mods: ui.Cmd | ui.Shift, Key: ui.KeyPageDown}},
 		{ID: ActionFileExit, Title: "Exit", Category: "File", Default: Binding{Mods: ui.Cmd, Key: ui.KeyQ}},
 
 		{ID: ActionEditUndo, Title: "Undo", Category: "Edit", Default: Binding{Mods: ui.Cmd, Key: ui.KeyZ}},
@@ -217,6 +322,9 @@ func NewRegistry() *Registry {
 
 		{ID: ActionViewToggleWrap, Title: "Toggle Word Wrap", Category: "View", Default: Binding{Mods: ui.Alt, Key: ui.KeyZ}},
 		{ID: ActionViewToggleLineNums, Title: "Toggle Line Numbers", Category: "View"},
+		{ID: ActionViewMarkdownPreview, Title: "Markdown Preview (Split)", Category: "View", Default: Binding{Mods: ui.Cmd | ui.Shift, Key: ui.KeyV}},
+		{ID: ActionViewMarkdownPreviewFull, Title: "Markdown Preview (Full)", Category: "View", Default: Binding{Mods: ui.Cmd | ui.Alt, Key: ui.KeyV}},
+		{ID: ActionViewCommandPalette, Title: "Command Palette...", Category: "View", Default: Binding{Mods: ui.Cmd | ui.Shift, Key: ui.KeyP}},
 		{ID: ActionViewZoomIn, Title: "Zoom In", Category: "View", Default: Binding{Mods: ui.Cmd, Key: ui.KeyEqual}},
 		{ID: ActionViewZoomOut, Title: "Zoom Out", Category: "View", Default: Binding{Mods: ui.Cmd, Key: ui.KeyMinus}},
 		{ID: ActionViewZoomReset, Title: "Reset Zoom", Category: "View", Default: Binding{Mods: ui.Cmd, Key: ui.Key0}},
@@ -226,18 +334,46 @@ func NewRegistry() *Registry {
 		{ID: ActionDocConvertCRLF, Title: "Convert to CRLF (Windows)", Category: "Document"},
 		{ID: ActionDocCopyPath, Title: "Copy Document Path", Category: "Document"},
 
+		{ID: ActionAppPreferences, Title: "Preferences...", Category: "Edit", Default: Binding{Mods: ui.Cmd, Key: ui.KeyComma}},
+
 		{ID: ActionHelpAbout, Title: "About Gopad++", Category: "Help"},
 	}
 
+	r.ordered = make([]ActionID, 0, len(defaults))
 	for _, d := range defaults {
 		d.Current = d.Default
 		r.actions[d.ID] = &d
+		r.ordered = append(r.ordered, d.ID)
 		if d.Current.Key != 0 {
 			r.lookup[packBinding(d.Current.Mods, d.Current.Key)] = d.ID
 		}
 	}
 
 	return r
+}
+
+// AllActions returns a snapshot of all registered actions in deterministic menu order.
+func (r *Registry) AllActions() []ActionDef {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]ActionDef, 0, len(r.ordered))
+	for _, id := range r.ordered {
+		if a, ok := r.actions[id]; ok {
+			out = append(out, *a)
+		}
+	}
+	return out
+}
+
+// TriggerBinding returns the active binding for action id, or its zero value if unbound.
+func (r *Registry) TriggerBinding(id ActionID) (Binding, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	a, ok := r.actions[id]
+	if !ok || a.Current.Key == 0 {
+		return Binding{}, false
+	}
+	return a.Current, true
 }
 
 // Lookup finds the ActionID mapped to the pressed key combination in O(1) time with 0 allocations.

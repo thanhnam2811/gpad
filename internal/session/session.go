@@ -26,6 +26,8 @@ type TabSession struct {
 	CursorLine int    `json:"cursor_line"`
 	CursorCol  int    `json:"cursor_col"`
 	IsDirty    bool   `json:"is_dirty"`
+	CRLF       bool   `json:"crlf,omitempty"`
+	HasCRLF    bool   `json:"has_crlf,omitempty"`
 }
 
 // SessionState holds full workspace snapshot.

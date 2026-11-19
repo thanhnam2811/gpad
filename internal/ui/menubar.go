@@ -2,10 +2,10 @@ package ui
 
 import (
 	"fmt"
+	"path/filepath"
 
 	"gpad/internal/keybind"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -30,29 +30,57 @@ func (u *UI) renderMenuBar(c *ui.Context, t *ui.Theme) {
 					u.activeMenu = ""
 				})
 				renderMenuItem(c, t, "open-file", "Open File...", u.keyRegistry.ShortcutString(keybind.ActionFileOpen), false, func() { u.activeMenu = ""; u.openFileDialog() })
+				renderMenuItem(c, t, "reopen-closed", "Reopen Closed Tab", u.keyRegistry.ShortcutString(keybind.ActionFileReopenClosed), false, func() {
+					u.activeMenu = ""
+					_, _ = u.app.ReopenClosedTab()
+				})
 				renderMenuItem(c, t, "save", "Save", u.keyRegistry.ShortcutString(keybind.ActionFileSave), false, func() { u.activeMenu = ""; u.saveFileDialog(false) })
 				renderMenuItem(c, t, "save-as", "Save As...", u.keyRegistry.ShortcutString(keybind.ActionFileSaveAs), false, func() { u.activeMenu = ""; u.saveFileDialog(true) })
+				renderMenuItem(c, t, "save-all", "Save All", u.keyRegistry.ShortcutString(keybind.ActionFileSaveAll), false, func() { u.activeMenu = ""; u.SaveAllFiles() })
 				renderMenuSeparator(c, t)
 				renderMenuItem(c, t, "close-tab", "Close Tab", u.keyRegistry.ShortcutString(keybind.ActionFileCloseTab), false, func() {
 					u.activeMenu = ""
 					u.RequestCloseTab(u.app.ActiveTab)
 				})
 				renderMenuItem(c, t, "close-other-tabs", "Close Other Tabs", "", false, func() {
-					u.app.CloseOtherTabs(u.app.ActiveTab)
 					u.activeMenu = ""
+					u.RequestCloseOtherTabs(u.app.ActiveTab)
+				})
+				renderMenuItem(c, t, "close-tabs-left", "Close Tabs to the Left", "", false, func() {
+					u.activeMenu = ""
+					u.RequestCloseTabsToLeft(u.app.ActiveTab)
 				})
 				renderMenuItem(c, t, "close-tabs-right", "Close Tabs to the Right", "", false, func() {
-					u.app.CloseTabsToRight(u.app.ActiveTab)
 					u.activeMenu = ""
+					u.RequestCloseTabsToRight(u.app.ActiveTab)
+				})
+				renderMenuItem(c, t, "close-clean-tabs", "Close Unmodified Tabs", "", false, func() {
+					u.activeMenu = ""
+					u.RequestCloseUnmodifiedTabs()
 				})
 				renderMenuItem(c, t, "close-all-tabs", "Close All Tabs", "", false, func() {
-					u.app.CloseAllTabs()
 					u.activeMenu = ""
+					u.RequestCloseAllTabs()
 				})
+				if recent := u.app.RecentFiles(); len(recent) > 0 {
+					renderMenuSeparator(c, t)
+					limit := min(6, len(recent))
+					for i := 0; i < limit; i++ {
+						p := recent[i]
+						renderMenuItem(c, t, fmt.Sprintf("recent-%d", i), "Recent: "+filepath.Base(p), "", false, func() {
+							u.activeMenu = ""
+							_ = u.app.OpenFile(p)
+						})
+					}
+					renderMenuItem(c, t, "clear-recent", "Clear Recent Files", "", false, func() {
+						u.activeMenu = ""
+						_ = u.app.ClearRecentFiles()
+					})
+				}
 				renderMenuSeparator(c, t)
 				renderMenuItem(c, t, "exit", "Exit", u.keyRegistry.ShortcutString(keybind.ActionFileExit), false, func() {
 					u.activeMenu = ""
-					mygo.App.Quit()
+					u.RequestQuit()
 				})
 			},
 		},
@@ -117,6 +145,11 @@ func (u *UI) renderMenuBar(c *ui.Context, t *ui.Theme) {
 						doc.State.Run(editor.ToggleComment)
 					}
 				})
+				renderMenuSeparator(c, t)
+				renderMenuItem(c, t, "preferences", "Preferences...", u.keyRegistry.ShortcutString(keybind.ActionAppPreferences), false, func() {
+					u.activeMenu = ""
+					u.settingsOpen = true
+				})
 			},
 		},
 		{
@@ -166,13 +199,27 @@ func (u *UI) renderMenuBar(c *ui.Context, t *ui.Theme) {
 				})
 				renderMenuItem(c, t, "line-numbers", "Toggle Line Numbers", "", false, func() {
 					u.activeMenu = ""
-					if doc := u.app.ActiveDocument(); doc != nil && !doc.IsLoading() && doc.State != nil {
-						if doc.State.LineNumbers == editor.LineNumbersOff {
-							doc.State.LineNumbers = editor.LineNumbersOn
-						} else {
-							doc.State.LineNumbers = editor.LineNumbersOff
-						}
-					}
+					u.ToggleLineNumbers()
+				})
+				previewSplitLabel := "Markdown Preview (Split)"
+				if u.previewMode == PreviewSplit {
+					previewSplitLabel = "✓ Markdown Preview (Split)"
+				}
+				renderMenuItem(c, t, "md-preview-split", previewSplitLabel, u.keyRegistry.ShortcutString(keybind.ActionViewMarkdownPreview), false, func() {
+					u.activeMenu = ""
+					u.ToggleMarkdownPreview()
+				})
+				previewFullLabel := "Markdown Preview (Full)"
+				if u.previewMode == PreviewFull {
+					previewFullLabel = "✓ Markdown Preview (Full)"
+				}
+				renderMenuItem(c, t, "md-preview-full", previewFullLabel, u.keyRegistry.ShortcutString(keybind.ActionViewMarkdownPreviewFull), false, func() {
+					u.activeMenu = ""
+					u.ToggleMarkdownPreviewFull()
+				})
+				renderMenuItem(c, t, "command-palette", "Command Palette...", u.keyRegistry.ShortcutString(keybind.ActionViewCommandPalette), false, func() {
+					u.activeMenu = ""
+					u.OpenCommandPalette()
 				})
 				renderMenuSeparator(c, t)
 				renderMenuItem(c, t, "zoom-in", "Zoom In", u.keyRegistry.ShortcutString(keybind.ActionViewZoomIn), false, func() {
@@ -190,6 +237,7 @@ func (u *UI) renderMenuBar(c *ui.Context, t *ui.Theme) {
 				renderMenuSeparator(c, t)
 				renderMenuItem(c, t, "fullscreen", "Toggle Full Screen", u.keyRegistry.ShortcutString(keybind.ActionViewFullScreen), false, func() {
 					u.activeMenu = ""
+					u.ToggleFullScreen()
 				})
 			},
 		},
@@ -208,13 +256,13 @@ func (u *UI) renderMenuBar(c *ui.Context, t *ui.Theme) {
 				renderMenuItem(c, t, "conv-lf", "Convert to LF (Unix)", "", false, func() {
 					u.activeMenu = ""
 					if doc != nil {
-						doc.CRLF = false
+						doc.SetCRLF(false)
 					}
 				})
 				renderMenuItem(c, t, "conv-crlf", "Convert to CRLF (Windows)", "", false, func() {
 					u.activeMenu = ""
 					if doc != nil {
-						doc.CRLF = true
+						doc.SetCRLF(true)
 					}
 				})
 				renderMenuSeparator(c, t)

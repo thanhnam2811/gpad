@@ -10,6 +10,7 @@ import (
 	"gpad/internal/buffer"
 	"gpad/internal/search"
 	"gpad/internal/session"
+	"gpad/internal/settings"
 )
 
 func TestAppTabsAndNavigation(t *testing.T) {
@@ -327,6 +328,33 @@ func TestAppCloseTabConfirmation(t *testing.T) {
 	data2, _ := os.ReadFile(tmpFile2)
 	if string(data2) != "initial" {
 		t.Fatalf("expected file to retain original content on Discard, got %q", string(data2))
+	}
+}
+
+func TestAppCloseTabSaveUsesDocumentSettings(t *testing.T) {
+	a := NewAppWithSessionDir(t.TempDir())
+	t.Cleanup(a.Stop)
+	if err := a.SettingsMgr.Update(func(cfg *settings.Settings) {
+		cfg.TrimTrailingOnSave = true
+		cfg.EnsureFinalNewline = true
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(t.TempDir(), "close.txt")
+	if err := os.WriteFile(path, []byte("one  \ntwo"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.OpenFile(path); err != nil {
+		t.Fatal(err)
+	}
+	a.ActiveDocument().SetCRLF(true)
+	a.OnConfirmClose = func(*buffer.Document) CloseAction { return CloseActionSave }
+	if !a.CloseTab(0) {
+		t.Fatal("close after save failed")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "one\r\ntwo\r\n" {
+		t.Fatalf("saved content %q, read error %v", got, err)
 	}
 }
 
