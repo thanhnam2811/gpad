@@ -259,6 +259,51 @@ func TestAuditLegacyDirectoryPrivate(t *testing.T) {
 	}
 }
 
+func TestOpenManagerDefersTornTailRepairUntilSave(t *testing.T) {
+	dir := t.TempDir()
+	m, err := NewManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := SessionState{Tabs: []TabSession{{ID: "draft", Content: "prior"}}}
+	if err := m.SaveSnapshot(state); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "session.wal")
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteString("torn")
+	_ = f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, initial, err := OpenManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(initial.Tabs) != 1 || initial.Tabs[0].Content != "prior" {
+		t.Fatalf("strict open returned wrong checkpoint: %+v", initial)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) < 4 || string(data[len(data)-4:]) != "torn" {
+		t.Fatalf("staged open changed torn tail: %v", err)
+	}
+	state.Tabs[0].Content = "new"
+	if err := m.SaveSnapshot(state); err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.LoadSnapshot()
+	if err != nil || len(got.Tabs) != 1 || got.Tabs[0].Content != "new" {
+		t.Fatalf("new checkpoint is unreadable: %+v, %v", got, err)
+	}
+}
+
 func TestAuditFailedRollbackDisablesWAL(t *testing.T) {
 	m, err := NewManager(t.TempDir())
 	if err != nil {

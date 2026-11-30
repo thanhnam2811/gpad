@@ -12,21 +12,23 @@ import (
 type ActionID string
 
 const (
-	ActionFileNew         ActionID = "file.new"
-	ActionFileOpen        ActionID = "file.open"
-	ActionFileSave        ActionID = "file.save"
-	ActionFileSaveAs      ActionID = "file.saveAs"
+	ActionFileNew          ActionID = "file.new"
+	ActionFileOpen         ActionID = "file.open"
+	ActionFileQuickOpen    ActionID = "file.quickOpen"
+	ActionFileWorkspaces   ActionID = "file.workspaces"
+	ActionFileSave         ActionID = "file.save"
+	ActionFileSaveAs       ActionID = "file.saveAs"
 	ActionFileSaveAll      ActionID = "file.saveAll"
 	ActionFileReopenClosed ActionID = "file.reopenClosed"
 	ActionFileCloseTab     ActionID = "file.closeTab"
-	ActionFileCloseOthers ActionID = "file.closeOthers"
-	ActionFileCloseLeft   ActionID = "file.closeLeft"
-	ActionFileCloseRight  ActionID = "file.closeRight"
-	ActionFileCloseClean  ActionID = "file.closeClean"
-	ActionFileCloseAll    ActionID = "file.closeAll"
-	ActionFileExit        ActionID = "file.exit"
-	ActionTabMoveLeft     ActionID = "tab.moveLeft"
-	ActionTabMoveRight    ActionID = "tab.moveRight"
+	ActionFileCloseOthers  ActionID = "file.closeOthers"
+	ActionFileCloseLeft    ActionID = "file.closeLeft"
+	ActionFileCloseRight   ActionID = "file.closeRight"
+	ActionFileCloseClean   ActionID = "file.closeClean"
+	ActionFileCloseAll     ActionID = "file.closeAll"
+	ActionFileExit         ActionID = "file.exit"
+	ActionTabMoveLeft      ActionID = "tab.moveLeft"
+	ActionTabMoveRight     ActionID = "tab.moveRight"
 
 	ActionEditUndo          ActionID = "edit.undo"
 	ActionEditRedo          ActionID = "edit.redo"
@@ -39,6 +41,7 @@ const (
 	ActionEditToggleComment ActionID = "edit.toggleComment"
 
 	ActionSearchFind          ActionID = "search.find"
+	ActionSearchFindInFolder  ActionID = "search.findInFolder"
 	ActionSearchReplace       ActionID = "search.replace"
 	ActionSearchFindNext      ActionID = "search.findNext"
 	ActionSearchFindPrev      ActionID = "search.findPrev"
@@ -58,6 +61,7 @@ const (
 	ActionDocConvertLF   ActionID = "doc.convertLF"
 	ActionDocConvertCRLF ActionID = "doc.convertCRLF"
 	ActionDocCopyPath    ActionID = "doc.copyPath"
+	ActionDocCompareDisk ActionID = "doc.compareDisk"
 
 	ActionAppPreferences ActionID = "app.preferences"
 
@@ -289,6 +293,8 @@ func NewRegistry() *Registry {
 	defaults := []ActionDef{
 		{ID: ActionFileNew, Title: "New Tab", Category: "File", Default: Binding{Mods: ui.Cmd, Key: ui.KeyN}},
 		{ID: ActionFileOpen, Title: "Open File...", Category: "File", Default: Binding{Mods: ui.Cmd, Key: ui.KeyO}},
+		{ID: ActionFileQuickOpen, Title: "Quick Open...", Category: "File", Default: Binding{Mods: ui.Cmd, Key: ui.KeyP}},
+		{ID: ActionFileWorkspaces, Title: "Workspaces...", Category: "File"},
 		{ID: ActionFileSave, Title: "Save", Category: "File", Default: Binding{Mods: ui.Cmd, Key: ui.KeyS}},
 		{ID: ActionFileSaveAs, Title: "Save As...", Category: "File", Default: Binding{Mods: ui.Cmd | ui.Shift, Key: ui.KeyS}},
 		{ID: ActionFileSaveAll, Title: "Save All", Category: "File", Default: Binding{Mods: ui.Cmd | ui.Alt, Key: ui.KeyS}},
@@ -314,6 +320,7 @@ func NewRegistry() *Registry {
 		{ID: ActionEditToggleComment, Title: "Toggle Line Comment", Category: "Edit", Default: Binding{Mods: ui.Cmd, Key: ui.KeySlash}},
 
 		{ID: ActionSearchFind, Title: "Find...", Category: "Search", Default: Binding{Mods: ui.Cmd, Key: ui.KeyF}},
+		{ID: ActionSearchFindInFolder, Title: "Find in Folder...", Category: "Search", Default: Binding{Mods: ui.Cmd | ui.Shift, Key: ui.KeyF}},
 		{ID: ActionSearchReplace, Title: "Replace...", Category: "Search", Default: Binding{Mods: ui.Cmd, Key: ui.KeyH}},
 		{ID: ActionSearchFindNext, Title: "Find Next", Category: "Search", Default: Binding{Mods: 0, Key: ui.KeyF3}},
 		{ID: ActionSearchFindPrev, Title: "Find Previous", Category: "Search", Default: Binding{Mods: ui.Shift, Key: ui.KeyF3}},
@@ -333,6 +340,7 @@ func NewRegistry() *Registry {
 		{ID: ActionDocConvertLF, Title: "Convert to LF (Unix)", Category: "Document"},
 		{ID: ActionDocConvertCRLF, Title: "Convert to CRLF (Windows)", Category: "Document"},
 		{ID: ActionDocCopyPath, Title: "Copy Document Path", Category: "Document"},
+		{ID: ActionDocCompareDisk, Title: "Compare with Disk", Category: "Document"},
 
 		{ID: ActionAppPreferences, Title: "Preferences...", Category: "Edit", Default: Binding{Mods: ui.Cmd, Key: ui.KeyComma}},
 

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 )
 
 // Magic bytes identifying Gopad++ WAL file
@@ -38,48 +39,82 @@ type SessionState struct {
 
 // Manager coordinates session saving with instant WAL append and automatic log compaction.
 type Manager struct {
-	mu          sync.Mutex
-	dir         string
-	walPath     string
-	walFile     *os.File
-	latestState *SessionState
-	appends     int
+	mu           sync.Mutex
+	dir          string
+	walPath      string
+	walFile      *os.File
+	latestState  *SessionState
+	appends      int
+	needsCompact bool
 }
 
 // NewManager initializes a session manager storing state in dir.
 func NewManager(dir string) (*Manager, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
+	manager, _, err := openManager(dir, true)
+	return manager, err
+}
+
+// OpenManager opens an existing WAL and returns its validated checkpoint.
+func OpenManager(dir string) (*Manager, *SessionState, error) {
+	return openManager(dir, false)
+}
+
+func openManager(dir string, create bool) (*Manager, *SessionState, error) {
+	flags := os.O_RDWR | os.O_APPEND
+	if create {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, nil, err
+		}
+		if err := os.Chmod(dir, 0700); err != nil {
+			return nil, nil, err
+		}
+		flags |= os.O_CREATE
+	} else {
+		info, err := os.Lstat(dir)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !info.IsDir() {
+			return nil, nil, fmt.Errorf("workspace session path is not a directory")
+		}
+		flags |= syscall.O_NOFOLLOW | syscall.O_NONBLOCK
 	}
 
-	if err := os.Chmod(dir, 0700); err != nil {
-		return nil, err
-	}
 	walPath := filepath.Join(dir, "session.wal")
-	f, err := os.OpenFile(walPath, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
+	f, err := os.OpenFile(walPath, flags, 0o600)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	if err := f.Chmod(0600); err != nil {
-		f.Close()
-		return nil, err
+	if create {
+		if err := f.Chmod(0600); err != nil {
+			f.Close()
+			return nil, nil, err
+		}
 	}
 
 	// Write magic header if new file
 	info, err := f.Stat()
 	if err != nil {
 		f.Close()
-		return nil, err
+		return nil, nil, err
+	}
+	if !info.Mode().IsRegular() {
+		f.Close()
+		return nil, nil, fmt.Errorf("session WAL is not a regular file")
 	}
 	if info.Size() < 4 {
+		if !create {
+			f.Close()
+			return nil, nil, fmt.Errorf("incomplete workspace WAL header")
+		}
 		if err := f.Truncate(0); err != nil {
 			f.Close()
-			return nil, err
+			return nil, nil, err
 		}
 		if _, werr := f.Write(walMagic[:]); werr != nil {
 			_ = f.Close()
-			return nil, werr
+			return nil, nil, werr
 		}
 	}
 
@@ -89,26 +124,34 @@ func NewManager(dir string) (*Manager, error) {
 		walFile: f,
 	}
 
-	if _, err := m.loadSnapshotLocked(true); err != nil {
+	snapshot, err := m.loadSnapshotLocked(create)
+	if err != nil {
 		f.Close()
-		return nil, err
+		return nil, nil, err
+	}
+	if !create {
+		if snapshot == nil {
+			f.Close()
+			return nil, nil, fmt.Errorf("workspace checkpoint is missing")
+		}
+		return m, snapshot, nil
 	}
 	if err := f.Sync(); err != nil {
 		f.Close()
-		return nil, err
+		return nil, nil, err
 	}
 	d, err := os.Open(dir)
 	if err != nil {
 		f.Close()
-		return nil, err
+		return nil, nil, err
 	}
 	err = d.Sync()
 	d.Close()
 	if err != nil {
 		f.Close()
-		return nil, err
+		return nil, nil, err
 	}
-	return m, nil
+	return m, snapshot, nil
 }
 
 // Dir returns the directory path managed by this session manager.
@@ -137,7 +180,7 @@ func (m *Manager) SaveSnapshot(state SessionState) error {
 		if err != nil {
 			return err
 		}
-		if info.Size() > 1024*1024 || m.appends > 100 {
+		if m.needsCompact || info.Size() > 1024*1024 || m.appends > 100 {
 			return m.compactWAL(data)
 		}
 	}
@@ -168,6 +211,7 @@ func (m *Manager) compactWAL(latestData []byte) error {
 		return closeErr
 	}
 	m.appends = 1
+	m.needsCompact = false
 	return nil
 }
 
@@ -224,14 +268,18 @@ func (m *Manager) Close() error {
 func (m *Manager) LoadSnapshot() (*SessionState, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.loadSnapshotLocked(false)
+	snapshot, err := m.loadSnapshotLocked(false)
+	if err == nil && snapshot == nil {
+		return &SessionState{}, nil
+	}
+	return snapshot, err
 }
 
 func (m *Manager) loadSnapshotLocked(repair bool) (*SessionState, error) {
 	f, err := os.Open(m.walPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return &SessionState{ActiveIndex: 0, Tabs: nil}, nil
+			return nil, nil
 		}
 		return nil, err
 	}
@@ -241,7 +289,7 @@ func (m *Manager) loadSnapshotLocked(repair bool) (*SessionState, error) {
 	var magic [4]byte
 	if _, err := io.ReadFull(f, magic[:]); err != nil {
 		if err == io.EOF || err == io.ErrUnexpectedEOF {
-			return &SessionState{ActiveIndex: 0, Tabs: nil}, nil
+			return nil, nil
 		}
 		return nil, err
 	}
@@ -300,14 +348,15 @@ func (m *Manager) loadSnapshotLocked(repair bool) (*SessionState, error) {
 			break
 		}
 	}
-	if repair && info.Size() != validEnd {
-		if err := m.walFile.Truncate(validEnd); err != nil {
+	if info.Size() != validEnd {
+		if !repair {
+			// A staged workspace must not change the file. If activated,
+			// a fresh checkpoint replaces the torn tail at the next save.
+			m.needsCompact = true
+		} else if err := m.walFile.Truncate(validEnd); err != nil {
 			return nil, err
 		}
 	}
 
-	if latestState == nil {
-		return &SessionState{ActiveIndex: 0, Tabs: nil}, nil
-	}
 	return latestState, nil
 }

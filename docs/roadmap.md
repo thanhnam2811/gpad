@@ -189,3 +189,26 @@ Boundary decision: `instance` remains responsible for transport and socket owner
 - [x] Retain saved tabs, tab order, and selection after confirming exit. Verify draft recovery after a normal Hot Exit, including when a clean file from the previous session has disappeared.
 
 The UI handles drag and confirmation events. The app owns tab order, document selection, and the final session checkpoint. The session package owns WAL storage and replay.
+
+### Quick Open
+
+- [x] Open tabs and recent files from a compact keyboard picker. Match filename or path, label duplicate names with their paths, and support an optional `:line` suffix.
+- [x] Route selection through the existing tab activation and file-open paths. Test duplicate paths, untitled tabs, missing recent files, line navigation, and cancellation.
+- [x] Compare candidate filtering on repeated queries and record the result in `docs/perf-decisions.md`. The UI owns picker state and the app supplies tab and recent-file data.
+
+### Compare with Disk
+
+- [x] Show the disk version and current editor buffer side by side in the native read-only diff view. Preserve the document and editor position when closing the comparison.
+- [x] Read the disk version through `fileio` outside the render path. Cover unsaved changes, external edits, unavailable files, and stale results after switching tabs. Measure initial diff preparation and steady rendering.
+
+### Find in Folder
+
+- [x] Choose a folder and search it asynchronously with cancellation and bounded result storage. Show the relative path, line, column, and matching text. Selecting a result opens the file and navigates to the match.
+- [x] Keep traversal and matching in `internal/search` and native presentation in `internal/ui`. Verify cancellation and query replacement, inaccessible paths, binary files, and large files. Compare traversal and matching candidates on synthetic folders.
+
+### Named Workspaces
+
+- [x] Create, switch, and restore named workspaces with independent tab order, selection, and drafts. Continue to recover the existing session as the default workspace.
+- [x] Keep per-workspace snapshots and shadow files under `internal/session` management. Checkpoint the current workspace and validate the destination before switching in `internal/app`. Verify restart, dirty tabs in both workspaces, and failure without state loss. Measure switching across representative session sizes.
+
+Implement and verify the phases in this order. Before each benchmark run, check current CPU load and available memory and record the conditions with the measurements. Compare 2–3 candidates for performance-critical paths as required by the project benchmark discipline.

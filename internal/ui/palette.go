@@ -17,13 +17,13 @@ type paletteEntry struct {
 }
 
 type paletteState struct {
-	open         bool
-	query        string
-	lastQuery    string
-	selected     int
-	entries      []paletteEntry
-	filtered     []int
-	initialized  bool
+	open        bool
+	query       string
+	lastQuery   string
+	selected    int
+	entries     []paletteEntry
+	filtered    []int
+	initialized bool
 }
 
 func (u *UI) ensurePaletteEntries() {
@@ -184,6 +184,10 @@ func (u *UI) dispatchAction(id keybind.ActionID) {
 		u.app.NewTab("", "")
 	case keybind.ActionFileOpen:
 		u.openFileDialog()
+	case keybind.ActionFileQuickOpen:
+		u.OpenQuickOpen()
+	case keybind.ActionFileWorkspaces:
+		u.OpenWorkspaces()
 	case keybind.ActionFileSave:
 		u.saveFileDialog(false)
 	case keybind.ActionFileSaveAs:
@@ -250,6 +254,8 @@ func (u *UI) dispatchAction(id keybind.ActionID) {
 
 	case keybind.ActionSearchFind:
 		u.OpenFind()
+	case keybind.ActionSearchFindInFolder:
+		u.OpenFolderSearch()
 	case keybind.ActionSearchReplace:
 		u.OpenFindReplace()
 	case keybind.ActionSearchFindNext:
@@ -290,6 +296,8 @@ func (u *UI) dispatchAction(id keybind.ActionID) {
 		}
 	case keybind.ActionDocCopyPath:
 		u.app.CopyFilePath(u.app.ActiveTab)
+	case keybind.ActionDocCompareDisk:
+		u.compareWithDisk(doc)
 
 	case keybind.ActionAppPreferences:
 		u.settingsOpen = true

@@ -30,6 +30,8 @@ func (u *UI) renderMenuBar(c *ui.Context, t *ui.Theme) {
 					u.activeMenu = ""
 				})
 				renderMenuItem(c, t, "open-file", "Open File...", u.keyRegistry.ShortcutString(keybind.ActionFileOpen), false, func() { u.activeMenu = ""; u.openFileDialog() })
+				renderMenuItem(c, t, "quick-open", "Quick Open...", u.keyRegistry.ShortcutString(keybind.ActionFileQuickOpen), false, u.OpenQuickOpen)
+				renderMenuItem(c, t, "workspaces", "Workspaces...", u.keyRegistry.ShortcutString(keybind.ActionFileWorkspaces), false, u.OpenWorkspaces)
 				renderMenuItem(c, t, "reopen-closed", "Reopen Closed Tab", u.keyRegistry.ShortcutString(keybind.ActionFileReopenClosed), false, func() {
 					u.activeMenu = ""
 					_, _ = u.app.ReopenClosedTab()
@@ -161,6 +163,7 @@ func (u *UI) renderMenuBar(c *ui.Context, t *ui.Theme) {
 					u.activeMenu = ""
 					u.OpenFind()
 				})
+				renderMenuItem(c, t, "find-in-folder", "Find in Folder...", u.keyRegistry.ShortcutString(keybind.ActionSearchFindInFolder), false, u.OpenFolderSearch)
 				renderMenuItem(c, t, "replace", "Replace...", u.keyRegistry.ShortcutString(keybind.ActionSearchReplace), false, func() {
 					u.activeMenu = ""
 					u.OpenFindReplace()
@@ -247,6 +250,10 @@ func (u *UI) renderMenuBar(c *ui.Context, t *ui.Theme) {
 			width: 220,
 			content: func() {
 				doc := u.app.ActiveDocument()
+				renderMenuItem(c, t, "compare-disk", "Compare with Disk", "", doc == nil || doc.Path == "" || doc.IsLoading(), func() {
+					u.compareWithDisk(doc)
+				})
+				renderMenuSeparator(c, t)
 				lineEnding := "Line Ending: LF"
 				encoding := "Encoding: UTF-8"
 				if doc != nil {

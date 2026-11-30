@@ -1127,3 +1127,95 @@ The in-place move varied by 0.31 ns/op across runs. The clone results included a
 Agent-4 approved the correctness changes after build and race tests. Isolated X11 testing exercised both drag directions, final-tab close through the button and keyboard, recovery with a missing clean file, and draft recovery after a native window close.
 
 The full update review also verified three persistence fixes. Save on close uses the same line-ending and save settings as a normal save. Session checkpoints can read line endings and caret metadata while a large file is loading. Settings updates serialize the disk write and publish the new version after it succeeds. Agent-4 reproduced each defect before the fix and reran the reproductions under the race detector.
+
+## [PERF-025] Quick Open ranking
+
+The picker indexes open tabs and recent files once per opening. At each query, it ranks exact names and paths ahead of prefix, substring, and fuzzy matches. When scores tie, open tabs and recent-file order are preserved. The picker displays at most eight rows. The benchmark requests 12 rows to compare ranking under a larger result limit.
+
+Five 60 ms samples per candidate on the i5-7500 with one Go CPU, low process priority, and idle I/O priority. Before starting, available RAM was 5.6 GiB, swap usage was 6.3 GiB, CPU idle was 15–18%, and I/O wait was 45–55%. The other workload remained active. Each sample used the same five-query mix.
+
+```bash
+nice -n 19 ionice -c3 env GOMAXPROCS=1 go test ./internal/app -run '^$' -bench '^BenchmarkQuickOpenRanking$' -benchmem -benchtime=60ms -count=5 -cpu=1
+```
+
+| Entries | Candidate | Five samples (ns/op) | B/op | allocs/op |
+| ---: | --- | --- | ---: | ---: |
+| 24 | Fold for every query and sort | 12841, 13340, 12738, 12792, 12700 | 3142 | 49 |
+| 24 | Cache folded names and sort | 3991, 4054, 4062, 3961, 4053 | 678 | 1 |
+| 24 | Cache folded names and keep only the top results | 4377, 4046, 4091, 4112, 4094 | 640 | 1 |
+| 1024 | Fold for every query and sort | 546658, 530007, 525508, 526778, 511644 | 123360–123363 | 2049 |
+| 1024 | Cache folded names and sort | 168919, 166037, 168059, 162022, 161799 | 16896 | 1 |
+| 1024 | Cache folded names and keep only the top results | 139295, 140113, 141812, 142192, 140534 | 640 | 1 |
+
+Keep the bounded implementation. With 24 entries, median latency differed by 41 ns from the cached sort and the ranges overlap. At 1,024 entries, the bounded implementation used 96% less temporary memory than the cached sort and reduced median latency from 166.0 µs to 140.5 µs. The benchmark checks that all candidates return the same ranking.
+
+## [PERF-026] Compare with Disk
+
+Compare takes a detached snapshot of the editor, reads the disk copy on a worker, and builds a read-only diff. It retains the resulting diff state for subsequent frames. Bounded reads verify EOF and the open file's size and modification time before accepting the snapshot.
+
+Five 30 ms samples per candidate on one Go CPU with `SCHED_IDLE` and idle I/O priority. At launch, available RAM was 3.8 GiB and swap usage was 6.8 GiB. CPU sampled at 1–4% idle and 9–14% I/O wait. The other workload remained active, and the elapsed times include scheduling noise.
+
+```bash
+chrt --idle 0 nice -n 19 ionice -c3 env GOMAXPROCS=1 go test ./internal/fileio ./internal/ui -run '^$' -bench '^(BenchmarkCompareBoundedRead|BenchmarkDiskComparisonView)$' -benchmem -benchtime=30ms -count=5 -cpu=1
+```
+
+| Workload | Candidate | Five samples (ns/op) | B/op | allocs/op |
+| --- | --- | --- | ---: | ---: |
+| 4 KiB read | Limited ReadAll | 46482, 38371, 17706, 16565, 12187 | 10392–10395 | 10 |
+| 4 KiB read | Exact read and EOF check | 4826, 28087, 3954, 4018, 3606 | 4096 | 1 |
+| 256 KiB read | Limited ReadAll | 139569, 143876, 143024, 167590, 154012 | 629656 | 21 |
+| 256 KiB read | Exact read and EOF check | 55435, 50957, 53172, 50147, 54081 | 262144 | 1 |
+| 1,024-line frame | Rebuild diff state | 253788635, 96841640, 2019073463, 109030557, 101697244 | 15462048–15467504 | 74016–74021 |
+| 1,024-line frame | Retain prepared state | 600969, 732617, 621582, 648152, 609767 | 20697–20698 | 208 |
+
+Keep the exact read and retained diff state. The 256 KiB read used one allocation instead of 21 and reduced median time from 143.9 µs to 53.2 µs. The retained frame used about 20 KiB of temporary memory and had a 0.62 ms median. The cold-frame spread was high under the competing workload. These figures characterize comparative costs and do not establish idle-machine frame latency.
+
+## [PERF-027] Find in Folder streaming search
+
+Folder search walks a rooted directory in lexical order and reuses a line buffer across files. It checks cancellation between lines, bounds snippets and results, and clears any hits in a file later found to be non-text or to exceed the line limit. Symlinks, Git metadata, and skipped-file counts are shown in the panel.
+
+Five 50 ms samples per candidate on one Go CPU with `SCHED_IDLE` and idle I/O priority. Available RAM was 3.4 GiB and swap usage was 6.6 GiB. CPU sampled at 1–5% idle and 9–56% I/O wait with the other workload active. The fixture uses 48 files totaling about 200 KiB. The streaming candidates use the same file list, match logic, buffer size, and expected results. The end-to-end measurement also includes directory traversal and file validation.
+
+```bash
+chrt --idle 0 nice -n 19 ionice -c3 env GOMAXPROCS=1 go test ./internal/search -run '^$' -bench '^BenchmarkFindInFolder$' -benchmem -benchtime=50ms -count=5 -cpu=1
+```
+
+| Candidate | Five samples (ns/op) | B/op | allocs/op |
+| --- | --- | ---: | ---: |
+| Reusable ReadSlice | 1279322, 1282679, 1379353, 1328950, 1619152 | 322584 | 579 |
+| Reusable Scanner buffer | 1181237, 1653481, 1575334, 1290549, 1244627 | 322584 | 579 |
+| Full Find in Folder | 1645187, 1236758, 1397423, 1391728, 1345976 | 353205–353301 | 956 |
+
+Keep ReadSlice. Allocation counts are identical and the medians of 1.33 ms and 1.29 ms fall within overlapping ranges. ReadSlice handles CRLF, final partial lines, the length limit, and input errors directly without a custom split function.
+
+After adding canonical root resolution for paths containing symlinks followed by `..`, the same end-to-end benchmark produced 10528220, 11169811, 32531431, 9020544, and 1124154 ns/op at 354085–354534 B/op and 967 allocs/op. The five 50 ms samples used the same scheduler settings. Available RAM was 2.9 GiB, swap usage was 6.8 GiB, and CPU idle was 0% in the three one-second samples. The median was 10.53 ms with the host saturated. The wall-clock spread makes this run unsuitable for estimating the latency cost of root resolution.
+
+## [PERF-028] Named workspace switching
+
+A switch checkpoints the outgoing workspace, opens and validates the destination WAL, restores its drafts, and atomically publishes the active workspace in the catalog. Each named workspace has its own WAL and shadow drafts. Default keeps the legacy location. A failed switch preserves the destination WAL, and a recovered torn tail is compacted when a new checkpoint is saved. The usual compaction threshold remains 1 MiB or 100 appends.
+
+The end-to-end benchmark switches there and back, including the outgoing checkpoints and both catalog writes. Each workspace contains 4 or 32 tabs of short inline drafts. The replay benchmark uses equal 32-tab states encoded either in 24 approximately 20 KiB frames or one checkpoint compacted by the production write path.
+
+The initial implementation read and decoded the target WAL at open and again at restore. Its five 50 ms baseline samples ran on the i5-7500 with one Go CPU, `SCHED_IDLE`, and idle I/O priority. At launch, available RAM was 6.4 GiB, swap usage was about 10 GiB and the three one-second CPU samples showed 0% idle.
+
+| Initial round trip | Five samples (ns/op) | B/op | allocs/op |
+| --- | --- | ---: | ---: |
+| 4 tabs | 54923558, 34872752, 37693774, 36077548, 37416768 | 252592–369400 | 734–2032 |
+| 32 tabs | 120923238, 47324138, 48526274, 49420486, 53966672 | 5286016–5451244 | 10631–11131 |
+
+The second run compared replay strategies with the same fixtures and repeated the end-to-end measurement. Before it started, available RAM was 3.9 GiB, swap usage was 5.0 GiB, and CPU idle was 0% with 0–2% I/O wait across the three one-second samples. The competing workload remained active.
+
+```bash
+chrt --idle 0 nice -n 19 ionice -c3 env GOMAXPROCS=1 go test -p 1 ./internal/app ./internal/session -run '^$' -bench '^BenchmarkWorkspace(Switch|Replay)$' -benchmem -benchtime=50ms -count=5 -cpu=1
+```
+
+| Replay strategy or round trip | Five samples (ns/op) | B/op | allocs/op |
+| --- | --- | ---: | ---: |
+| 24 frames, read twice | 7582339, 7077359, 27047518, 165971958, 101952911 | 3030692–3030784 | 5012–5014 |
+| 24 frames, reuse validated checkpoint | 6626631, 7130824, 37931140, 3284188, 6932769 | 1515756–1515769 | 2510 |
+| One compacted frame, read twice | 133707760, 2378802, 1026027, 2897638, 5437568 | 127848–127850 | 228 |
+| One compacted frame, reuse validated checkpoint | 1237697, 2962766, 1452526, 1364307, 1151854 | 64337 | 118 |
+| Round trip, 4 tabs | 163594672, 59686887, 173501057, 219131661, 124632720 | 205296–333528 | 604–1927 |
+| Round trip, 32 tabs | 107237512, 174417640, 248690386, 673569392, 480991568 | 3293120–3300216 | 6845–6913 |
+
+Use the validated snapshot from strict open for startup and switching. Both variants restore identical state, and reuse cuts the replay bytes allocated per operation by approximately half for both WAL formats. The 32-tab round trip used about 3.30 MB per operation in the second run versus about 5.44 MB in the first. Round-trip wall times in the second run ranged from 107 to 674 ms at 32 tabs. The load and I/O conditions differed between runs, so the time comparison cannot isolate the effect of the change.

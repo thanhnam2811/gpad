@@ -71,6 +71,11 @@ type App struct {
 	restoreErr           error
 	prunedCleanOnRestore bool
 	OnConfirmClose       CloseConfirmHandler
+	workspaceDir         string
+	workspaces           session.WorkspaceCatalog
+	workspaceErr         error
+	workspaceMu          sync.Mutex
+	workspaceStopped     bool
 
 	searchMu         sync.Mutex
 	searchTimer      *time.Timer
@@ -105,7 +110,16 @@ func NewAppWithSessionDir(sessionDir string) *App {
 }
 
 func newAppWithPaths(sessionDir, settingsPath string) *App {
-	sessMgr, managerErr := session.NewManager(sessionDir)
+	catalog, catalogErr := session.LoadWorkspaceCatalog(sessionDir)
+	workspace := catalog.Current()
+	var sessMgr *session.Manager
+	var initial *session.SessionState
+	var managerErr error
+	if workspace.ID == session.DefaultWorkspaceID {
+		sessMgr, managerErr = session.NewManager(sessionDir)
+	} else {
+		sessMgr, initial, managerErr = session.OpenManager(session.WorkspaceDir(sessionDir, workspace.ID))
+	}
 	settMgr, settErr := settings.NewManager(settingsPath)
 	if settErr != nil {
 		log.Printf("gpad settings: %v", settErr)
@@ -121,14 +135,18 @@ func newAppWithPaths(sessionDir, settingsPath string) *App {
 		stopAutoSave: make(chan struct{}),
 		autoSaveDone: make(chan struct{}),
 		restoreErr:   managerErr,
+		workspaceDir: sessionDir,
+		workspaces:   catalog,
+		workspaceErr: catalogErr,
 	}
 
 	// Try restoring session; if none or empty, open default Untitled-1
-	if err := a.RestoreSession(); err != nil {
-		a.restoreErr = err
-	}
+	_ = a.restoreSession(initial)
 	if a.restoreErr != nil {
 		a.recordSessionError(a.restoreErr)
+	}
+	if catalogErr != nil {
+		a.recordSessionError(fmt.Errorf("load workspaces: %w", catalogErr))
 	}
 	if len(a.Tabs) == 0 {
 		a.NewTab("", "")
@@ -172,6 +190,9 @@ func (a *App) Stop() {
 		if a.autoSaveDone != nil {
 			<-a.autoSaveDone
 		}
+		a.workspaceMu.Lock()
+		defer a.workspaceMu.Unlock()
+		a.workspaceStopped = true
 		a.searchMu.Lock()
 		a.searchStopped = true
 		a.searchGeneration++
@@ -865,17 +886,32 @@ func (a *App) OpenFile(path string) error {
 	}
 	size := fi.Size()
 	title := filepath.Base(path)
+	pathKey, _ := filepath.Abs(path)
 
 	a.mu.Lock()
-	// If already open in an existing tab, simply activate it
+	// Folder search and the CLI may name the same file with absolute and
+	// relative paths. Keep an existing tab's path, buffer and unsaved edits.
 	for idx, t := range a.Tabs {
-		if t != nil && t.Path == path {
-			a.ActiveTab = idx
-			a.mu.Unlock()
-			a.recordRecent(path)
-			a.refreshDocumentSearch()
-			return a.persistSession()
+		if t == nil || t.Path == "" {
+			continue
 		}
+		if t.Path != path {
+			existingKey, _ := filepath.Abs(t.Path)
+			if pathKey == "" || existingKey != pathKey {
+				continue
+			}
+			// Lexical cleaning can collapse ".." across a symlink even
+			// though the original spellings name different disk files.
+			existingInfo, err := os.Stat(t.Path)
+			if err != nil || !os.SameFile(fi, existingInfo) {
+				continue
+			}
+		}
+		a.ActiveTab = idx
+		a.mu.Unlock()
+		a.recordRecent(path)
+		a.refreshDocumentSearch()
+		return a.persistSession()
 	}
 	a.mu.Unlock()
 
@@ -912,7 +948,9 @@ func (a *App) OpenFile(path string) error {
 			start := time.Now()
 			a.loadDocument(path, doc, 0, 0)
 			a.mu.Lock()
-			a.LastOpLatency = time.Since(start)
+			if a.hasTabLocked(doc) {
+				a.LastOpLatency = time.Since(start)
+			}
 			a.mu.Unlock()
 		}()
 
@@ -1060,6 +1098,10 @@ func (a *App) SaveDocumentAs(doc *buffer.Document, targetPath string) error {
 func (a *App) SaveSession() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.saveSessionLocked()
+}
+
+func (a *App) saveSessionLocked() error {
 	if a.restoreErr != nil {
 		return fmt.Errorf("session recovery failed; preserving checkpoint: %w", a.restoreErr)
 	}
@@ -1090,6 +1132,15 @@ func (a *App) SaveSession() error {
 	shadowDir := a.shadowDraftDir()
 	if err := os.MkdirAll(shadowDir, 0o700); err != nil {
 		return err
+	}
+	if a.workspaces.ActiveID != "" && a.workspaces.ActiveID != session.DefaultWorkspaceID {
+		info, err := os.Lstat(shadowDir)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("workspace drafts path is not a directory")
+		}
 	}
 	if err := os.Chmod(shadowDir, 0o700); err != nil {
 		return err
@@ -1188,30 +1239,61 @@ func (a *App) SaveSession() error {
 	return nil
 }
 
+type sessionTabLoad struct {
+	doc       *buffer.Document
+	path      string
+	line, col int
+}
+
 // RestoreSession loads prior tabs and state from session storage.
-// Heavy files load asynchronously. Unsaved shadows must finish loading before
-// the workspace can publish replacement checkpoints.
-func (a *App) RestoreSession() (resultErr error) {
-	defer func() {
-		if resultErr != nil {
-			a.mu.Lock()
-			a.restoreErr = resultErr
-			a.mu.Unlock()
-		}
-	}()
-	if a.SessionMgr == nil {
-		return nil
-	}
+func (a *App) RestoreSession() error {
+	return a.restoreSession(nil)
+}
 
-	state, err := a.SessionMgr.LoadSnapshot()
-	if err != nil || state == nil || len(state.Tabs) == 0 {
-		return err
-	}
-
+func (a *App) restoreSession(initial *session.SessionState) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	loads, err := a.restoreSessionLocked(initial, a.workspaces.Current().ID != session.DefaultWorkspaceID, false)
+	if err != nil {
+		a.restoreErr = err
+	}
+	a.startSessionLoads(loads)
+	return err
+}
+
+func (a *App) startSessionLoads(loads []sessionTabLoad) {
+	for _, load := range loads {
+		go a.loadDocument(load.path, load.doc, load.line, load.col)
+	}
+}
+
+// restoreSessionLocked may also populate a staged App before a workspace switch.
+// Dirty drafts load synchronously when staging so a read failure prevents the swap.
+func (a *App) restoreSessionLocked(state *session.SessionState, named, stage bool) ([]sessionTabLoad, error) {
+	if a.SessionMgr == nil {
+		return nil, nil
+	}
+
+	if state == nil {
+		var err error
+		state, err = a.SessionMgr.LoadSnapshot()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if state == nil {
+		if named {
+			return nil, fmt.Errorf("workspace checkpoint is missing")
+		}
+		return nil, nil
+	}
+	if len(state.Tabs) == 0 {
+		return nil, nil
+	}
 
 	a.Tabs = make([]*buffer.Document, 0, len(state.Tabs))
+	a.shadowPaths = make(map[string]bool)
+	var loads []sessionTabLoad
 	adjustedActive := state.ActiveIndex
 	for origIdx, t := range state.Tabs {
 		var doc *buffer.Document
@@ -1220,17 +1302,32 @@ func (a *App) RestoreSession() (resultErr error) {
 		// Draft recovery is transactional: never silently fall back to the
 		// original file if unsaved content cannot be loaded.
 		if t.ShadowPath != "" {
-			fi, err := os.Stat(t.ShadowPath)
-			if err != nil {
-				return fmt.Errorf("restore draft %s: %w", t.ShadowPath, err)
+			if named && filepath.Clean(filepath.Dir(t.ShadowPath)) != filepath.Clean(a.shadowDraftDir()) {
+				return loads, fmt.Errorf("draft does not belong to this workspace: %s", t.ShadowPath)
 			}
-			if fi.Size() > 5*1024*1024 {
+			stat := os.Stat
+			if named {
+				shadowDir, dirErr := os.Lstat(a.shadowDraftDir())
+				if dirErr != nil || !shadowDir.IsDir() {
+					return loads, fmt.Errorf("workspace drafts directory is unavailable")
+				}
+				stat = os.Lstat
+			}
+			fi, err := stat(t.ShadowPath)
+			if err != nil {
+				return loads, fmt.Errorf("restore draft %s: %w", t.ShadowPath, err)
+			}
+			if !fi.Mode().IsRegular() {
+				return loads, fmt.Errorf("restore draft %s: not a regular file", t.ShadowPath)
+			}
+			a.shadowPaths[t.ShadowPath] = true
+			if fi.Size() > 5*1024*1024 && !stage {
 				doc = &buffer.Document{ID: t.ID, Path: t.Path, Title: t.Title, Encoding: "UTF-8", Dirty: true, Loading: true, LoadingSize: fi.Size(), ReadyCh: make(chan struct{})}
 				loadPath = t.ShadowPath
 			} else {
 				payload, err := fileio.LoadFile(t.ShadowPath)
 				if err != nil {
-					return fmt.Errorf("restore draft %s: %w", t.ShadowPath, err)
+					return loads, fmt.Errorf("restore draft %s: %w", t.ShadowPath, err)
 				}
 				str := unsafe.String(unsafe.SliceData(payload.Data), len(payload.Data))
 				doc = buffer.NewDocument(t.ID, t.Title, str, t.Path)
@@ -1241,7 +1338,11 @@ func (a *App) RestoreSession() (resultErr error) {
 
 		// Case 2: Clean file on disk whose content was omitted from WAL
 		if doc == nil && !t.IsDirty && t.ShadowPath == "" && t.Path != "" && t.Content == "" {
-			if fi, err := os.Stat(t.Path); err == nil && fi.Size() > 5*1024*1024 {
+			fi, err := os.Stat(t.Path)
+			if err == nil && !fi.Mode().IsRegular() {
+				err = fmt.Errorf("not a regular file")
+			}
+			if err == nil && fi.Size() > 5*1024*1024 {
 				// Large file: restore tab metadata instantly, load rope in background
 				doc = &buffer.Document{
 					ID:          t.Path,
@@ -1253,22 +1354,23 @@ func (a *App) RestoreSession() (resultErr error) {
 					ReadyCh:     make(chan struct{}),
 				}
 				loadPath = t.Path
-			} else {
-				payload, err := fileio.LoadFile(t.Path)
-				if err != nil {
-					log.Printf("gpad session: skipping unavailable clean file %s: %v", t.Path, err)
-					a.prunedCleanOnRestore = true
-					if origIdx < state.ActiveIndex && adjustedActive > 0 {
-						adjustedActive--
-					}
-					continue
-				}
-				str := unsafe.String(unsafe.SliceData(payload.Data), len(payload.Data))
-				doc = buffer.NewDocument(t.Path, t.Title, str, t.Path)
-				_ = payload.Close()
-				if fi, serr := os.Stat(t.Path); serr == nil {
+			} else if err == nil {
+				var payload *fileio.FilePayload
+				payload, err = fileio.LoadFile(t.Path)
+				if err == nil {
+					str := unsafe.String(unsafe.SliceData(payload.Data), len(payload.Data))
+					doc = buffer.NewDocument(t.Path, t.Title, str, t.Path)
+					_ = payload.Close()
 					doc.RecordDiskStat(fi)
 				}
+			}
+			if err != nil {
+				log.Printf("gpad session: skipping unavailable clean file %s: %v", t.Path, err)
+				a.prunedCleanOnRestore = true
+				if origIdx < state.ActiveIndex && adjustedActive > 0 {
+					adjustedActive--
+				}
+				continue
 			}
 		}
 
@@ -1279,7 +1381,7 @@ func (a *App) RestoreSession() (resultErr error) {
 		if loadPath != "" {
 			doc.InitLoadingSession(t.CursorLine, t.CursorCol, t.CRLF, t.HasCRLF)
 			a.Tabs = append(a.Tabs, doc)
-			go a.loadDocument(loadPath, doc, t.CursorLine, t.CursorCol)
+			loads = append(loads, sessionTabLoad{doc: doc, path: loadPath, line: t.CursorLine, col: t.CursorCol})
 			continue
 		}
 
@@ -1309,7 +1411,7 @@ func (a *App) RestoreSession() (resultErr error) {
 		a.tabCounter = len(a.Tabs)
 	}
 
-	return nil
+	return loads, nil
 }
 
 // TriggerSearch initiates a debounced asynchronous search without freezing the UI thread.
@@ -1467,20 +1569,25 @@ func (a *App) recordSessionError(err error) {
 		return
 	}
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.recordSessionErrorLocked(err)
+}
+
+func (a *App) recordSessionErrorLocked(err error) {
 	a.persistErr = err
 	a.sessionRetry = true
 	a.StatusMessage = err.Error()
-	a.mu.Unlock()
 	log.Printf("gpad persistence: %v", err)
 }
 
 func (a *App) persistSession() error {
-	err := a.SaveSession()
-	a.recordSessionError(err)
-	if err == nil {
-		a.mu.Lock()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	err := a.saveSessionLocked()
+	if err != nil {
+		a.recordSessionErrorLocked(err)
+	} else {
 		a.sessionRetry = false
-		a.mu.Unlock()
 	}
 	return err
 }
@@ -1497,7 +1604,11 @@ func (a *App) loadDocument(path string, doc *buffer.Document, line, col int) {
 	payload, err := fileio.LoadFile(path)
 	if err != nil {
 		doc.SetLoadError(err)
-		a.recordSessionError(err)
+		a.mu.Lock()
+		if a.hasTabLocked(doc) {
+			a.recordSessionErrorLocked(err)
+		}
+		a.mu.Unlock()
 		return
 	}
 	defer payload.Close()
@@ -1517,6 +1628,15 @@ func (a *App) loadDocument(path string, doc *buffer.Document, line, col int) {
 		}
 	}
 	doc.SetBufferReady(buf, st)
+}
+
+func (a *App) hasTabLocked(doc *buffer.Document) bool {
+	for _, tab := range a.Tabs {
+		if tab == doc {
+			return true
+		}
+	}
+	return false
 }
 
 // OperationLatency returns the last measured operation time safely across workers.

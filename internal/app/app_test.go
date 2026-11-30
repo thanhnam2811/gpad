@@ -268,6 +268,66 @@ func TestAppSaveActiveFileAs(t *testing.T) {
 	}
 }
 
+func TestOpenFileSelectsExistingRelativeTabForAbsoluteSearchResult(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	const rel = "original.txt"
+	path := filepath.Join(dir, rel)
+	if err := os.WriteFile(path, []byte("disk"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{}
+	if err := a.OpenFile(rel); err != nil {
+		t.Fatal(err)
+	}
+	existing := a.ActiveDocument()
+	existing.Buffer.Edit(struct {
+		Start, End int
+		Text       string
+	}{0, 0, "unsaved "})
+	a.NewTab("other", "other tab")
+	if err := a.OpenFile(path); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Tabs) != 2 || a.ActiveDocument() != existing || existing.Path != rel || existing.Content() != "unsaved disk" {
+		t.Fatal("opening the absolute result replaced the existing relative tab")
+	}
+}
+
+func TestOpenFileDistinguishesDotDotAfterSymlink(t *testing.T) {
+	dir := t.TempDir()
+	subdir := filepath.Join(dir, "elsewhere", "nested")
+	if err := os.MkdirAll(subdir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(subdir, link); err != nil {
+		t.Fatal(err)
+	}
+	first := filepath.Join(dir, "a.txt")
+	second := filepath.Join(dir, "elsewhere", "a.txt")
+	if err := os.WriteFile(first, []byte("first"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(second, []byte("second"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	a := &App{}
+	if err := a.OpenFile(first); err != nil {
+		t.Fatal(err)
+	}
+	// Keep the original spelling so the kernel traverses the symlink
+	// before it applies the parent component.
+	alias := link + "/../a.txt"
+	if err := a.OpenFile(alias); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Tabs) != 2 || a.ActiveDocument().Content() != "second" {
+		t.Fatal("open collapsed two separate files into the same tab")
+	}
+}
+
 func TestAppCloseTabConfirmation(t *testing.T) {
 	app := NewAppWithSessionDir(t.TempDir())
 	defer app.Stop()
