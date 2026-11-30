@@ -59,6 +59,7 @@ const (
 	ActionViewFullScreen          ActionID = "view.fullScreen"
 
 	ActionDocConvertLF   ActionID = "doc.convertLF"
+	ActionDocFormat      ActionID = "doc.format"
 	ActionDocConvertCRLF ActionID = "doc.convertCRLF"
 	ActionDocCopyPath    ActionID = "doc.copyPath"
 	ActionDocCompareDisk ActionID = "doc.compareDisk"
@@ -338,6 +339,7 @@ func NewRegistry() *Registry {
 		{ID: ActionViewFullScreen, Title: "Toggle Full Screen", Category: "View", Default: Binding{Mods: 0, Key: ui.KeyF11}},
 
 		{ID: ActionDocConvertLF, Title: "Convert to LF (Unix)", Category: "Document"},
+		{ID: ActionDocFormat, Title: "Format Document", Category: "Document", Default: Binding{Mods: ui.Shift | ui.Alt, Key: ui.KeyF}},
 		{ID: ActionDocConvertCRLF, Title: "Convert to CRLF (Windows)", Category: "Document"},
 		{ID: ActionDocCopyPath, Title: "Copy Document Path", Category: "Document"},
 		{ID: ActionDocCompareDisk, Title: "Compare with Disk", Category: "Document"},

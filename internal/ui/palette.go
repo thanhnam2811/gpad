@@ -290,6 +290,8 @@ func (u *UI) dispatchAction(id keybind.ActionID) {
 		if doc != nil {
 			doc.SetCRLF(false)
 		}
+	case keybind.ActionDocFormat:
+		u.FormatActiveDocument()
 	case keybind.ActionDocConvertCRLF:
 		if doc != nil {
 			doc.SetCRLF(true)

@@ -1219,3 +1219,85 @@ chrt --idle 0 nice -n 19 ionice -c3 env GOMAXPROCS=1 go test -p 1 ./internal/app
 | Round trip, 32 tabs | 107237512, 174417640, 248690386, 673569392, 480991568 | 3293120–3300216 | 6845–6913 |
 
 Use the validated snapshot from strict open for startup and switching. Both variants restore identical state, and reuse cuts the replay bytes allocated per operation by approximately half for both WAL formats. The 32-tab round trip used about 3.30 MB per operation in the second run versus about 5.44 MB in the first. Round-trip wall times in the second run ranged from 107 to 674 ms at 32 tabs. The load and I/O conditions differed between runs, so the time comparison cannot isolate the effect of the change.
+
+---
+
+## [PERF-029] File-Type Preview Detection, SVG Caching & Lazy WebView Embedding
+
+### 1. Context & Problem Statement
+Supporting file-type-aware preview (`.md`/`.markdown`, `.svg`, `.html`/`.htm`) with a floating toggle button in the editor viewport — while hiding it for plain text/code files (`.txt`, `.go`, etc.) — requires:
+1. Per-frame file-type classification with zero heap allocations.
+2. SVG parsing (`ui.ParseSVG`) without blowing the 8.33 ms (120Hz) frame budget.
+3. Embedding `ui.WebView` (WebKitGTK) for HTML preview without penalizing startup or non-HTML frames.
+
+### 2. Empirical Benchmark Results (Host: Intel Core i5-7500 @ 3.40GHz, `-benchmem -count=5`)
+```
+go test -bench=BenchmarkPreview -benchmem -count=5 -run=^$ ./internal/ui
+```
+
+| Benchmark | Median (ns/op) | B/op | allocs/op |
+| --- | ---: | ---: | ---: |
+| `BenchmarkPreviewKind_LowerExt-4` | 25.19 | 2 | 0 |
+| `BenchmarkPreviewKind_ZeroAlloc-4` | 9.39 | 0 | 0 |
+| `BenchmarkPreviewSVG_Uncached-4` | 4,653,942 (4.65 ms) | 279,545 | 107 |
+| `BenchmarkPreviewSVG_Cached-4` | 3,123 (3.12 µs) | 0 | 0 |
+| `BenchmarkPreviewWebView_BoxBaseline-4` | 6,789 | 0 | 0 |
+| `BenchmarkPreviewWebView_HolePlacement-4` | 7,201 | 32 | 1 |
+
+### 3. Decision & Rationale
+- **File-Type Detection**: Select `ZeroAlloc` ASCII suffix matching (`9.39 ns/op`, `0 B/op`, `0 allocs/op`, 2.68x faster than `strings.ToLower(filepath.Ext(...))`).
+- **SVG Preview**: Cache parsed `*ui.SVG` keyed by `(doc.ID, doc.Buffer.Version())` (~1,490x faster: `3.12 µs/op` with `0 allocs/op` vs `4.65 ms/op` uncached).
+- **HTML WebView Embedding**: `ui.WebView` hole-placement adds only `~412 ns/op` (`32 B/op`, `1 alloc/op`) over a plain `ui.Box` in steady frames (< 0.01% of the 8.33 ms budget). To keep startup and non-HTML tabs at zero WebKitGTK cost, `Window.NewWebView` is created **lazily** on the first HTML preview render and `LoadHTML` is version-gated + throttled (`150ms`) during live edits, with a clean fallback notice when no native window/WebKitGTK host is attached (e.g., headless tests or missing runtime).
+
+---
+
+## [PERF-030] CSV/TSV Table, JSON Formatted Preview & Flicker-Free HTML DOM Patching
+
+### 1. Context & Problem Statement
+1. Calling `LoadHTML` on every HTML edit/save tears down the WebKitGTK document and flashes a white background on dark themes.
+2. Extending file-type preview to `.csv`/`.tsv`, `.json`, and `.xhtml` must stay well within the 8.33 ms (120Hz) frame budget.
+
+### 2. Empirical Benchmark Results (Host: Intel Core i5-7500 @ 3.40GHz, `-benchmem -count=5`)
+```
+go test -bench="BenchmarkPreview(CSV|JSON|HTML)_" -benchmem -count=5 -run=^$ ./internal/ui
+```
+
+| Benchmark | Median (ns/op) | B/op | allocs/op |
+| --- | ---: | ---: | ---: |
+| `BenchmarkPreviewCSV_Uncached-4` | 806,946 | 114,250 | 1,247 |
+| `BenchmarkPreviewCSV_Cached-4` | 666,070 | 4,793 | 210 |
+| `BenchmarkPreviewJSON_Uncached-4` | 878,965 | 327,878 | 2,100 |
+| `BenchmarkPreviewJSON_Cached-4` | 142,877 | 1,658 | 52 |
+| `BenchmarkPreviewHTML_PatchScriptStrconvQuote-4` | 111,952 | 57,344 | 3 |
+| `BenchmarkPreviewHTML_PatchScriptJSONMarshal-4` | 46,237 | 57,590 | 4 |
+
+### 3. Decision & Rationale
+- **HTML Live Update (No Flash)**: Set `BackgroundColor: "light-dark(#ffffff, #1e1e1e)"` in `WebViewOptions` and update the existing document in-place via `Page().Eval(...)` using `json.Marshal` (`46.2 µs/op`, 2.42x faster than `strconv.Quote`) + `DOMParser` (preserving scroll position and avoiding full document teardown). `LoadHTML` is used only on initial document load or if `Eval` fails.
+- **CSV/TSV**: Cache `encoding/csv` parsed headers/rows by `(doc.ID, doc.Buffer.Version())` and render via virtualized `ui.Table` (**23.8x** less memory: `4.79 KB/op` vs `114.25 KB/op`).
+- **JSON**: Cache `json.Indent` output into a read-only `editor.State` with JSON syntax highlighting (**6.15x** faster: `142.9 µs/op`, **198x** less memory: `1.66 KB/op`).
+
+---
+
+## [PERF-031] Plugin Tooling: Minimal Edit Diff & Zero-Split Diagnostic Line Index
+
+### 1. Context & Problem Statement
+The plugin-based Format & Lint system (`internal/tooling`) must:
+1. Apply formatting in a single undo step without replacing unchanged prefixes/suffixes or splitting UTF-8 characters.
+2. Convert 1-based `(line, col)` diagnostics from `oxlint --format json` into LF byte offsets for `editor.State.SetDiagnostics` without allocating per-line string slices.
+
+### 2. Empirical Benchmark Results (Host: Intel Core i5-7500 @ 3.40GHz, `-benchmem -count=5`)
+```
+go test -bench=. -benchmem -count=5 -run=^$ ./internal/tooling
+```
+
+| Benchmark | Median (ns/op) | B/op | allocs/op |
+| --- | ---: | ---: | ---: |
+| `BenchmarkComputeMinimalEdit_100KB-4` | 113,997 | 0 | 0 |
+| `BenchmarkLineColToOffset_Split-4` | 1,238,573 | 819,206 | 50 |
+| `BenchmarkLineColToOffset_LineIndex-4` | 57,784 | 8,192 | 1 |
+| `BenchmarkJSONNativeFormat_50KB-4` | 151,319 | 100,439 | 2 |
+
+### 3. Decision & Rationale
+- **Minimal UTF-8 Edit Span (`ComputeMinimalEdit`)**: Runs in `114 µs/op` for 100 KB buffers with **0 B/op and 0 allocs/op**, enabling 1-step `Ctrl+Z` undo.
+- **Line Offset Mapping (`LineIndex`)**: **21.4x faster** (`57.8 µs/op` vs `1.24 ms/op`), **100x less memory** (`8.19 KB/op` vs `819.2 KB/op`), and **50x fewer allocations** (`1` vs `50`) compared to `strings.Split`.
+- **Frame Budget Protection**: Subprocesses (`oxlint`, `oxfmt`, `gofmt`) and `LineIndex` conversion run off the UI thread; UI status bar reads cached `(errors, warnings)` counts rather than cloning `State.Diagnostics()` per frame.

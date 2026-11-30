@@ -116,6 +116,7 @@ func main() {
 				gui.Render(c)
 			}),
 		})
+		gui.SetHostWindow(mainWin)
 
 		// IPC activation must run even when a hidden/minimized window has no
 		// render frames. Update dispatches onto the native main loop first.

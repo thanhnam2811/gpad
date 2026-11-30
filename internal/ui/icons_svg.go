@@ -21,29 +21,33 @@ const (
 	pathGoToLine = `<polyline points="10 9 15 4 20 9"/><path d="M4 20h7a4 4 0 0 0 4-4V4"/>`
 	pathWordWrap = `<polyline points="16 16 19 19 16 22"/><path d="M3 6h18"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><path d="M3 18h7"/>`
 	pathZoomIn   = `<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/>`
-	pathZoomOut  = `<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="8" y1="11" x2="14" y2="11"/>`
-	pathPreview  = `<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>`
-	pathSettings = `<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>`
+	pathZoomOut   = `<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="8" y1="11" x2="14" y2="11"/>`
+	pathCode      = `<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>`
+	pathSplitPane = `<rect width="18" height="18" x="3" y="3" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/>`
+	pathPreview   = `<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>`
+	pathSettings  = `<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>`
 )
 
 // Pre-parsed static GPU vector icons - 0 allocations per frame.
 var (
-	IconNew      = ui.MustParseSVG([]byte(svgWrapStart + pathNew + svgWrapEnd))
-	IconOpen     = ui.MustParseSVG([]byte(svgWrapStart + pathOpen + svgWrapEnd))
-	IconSave     = ui.MustParseSVG([]byte(svgWrapStart + pathSave + svgWrapEnd))
-	IconSaveAll  = ui.MustParseSVG([]byte(svgWrapStart + pathSaveAll + svgWrapEnd))
-	IconClose    = ui.MustParseSVG([]byte(svgWrapStart + pathClose + svgWrapEnd))
-	IconCut      = ui.MustParseSVG([]byte(svgWrapStart + pathCut + svgWrapEnd))
-	IconCopy     = ui.MustParseSVG([]byte(svgWrapStart + pathCopy + svgWrapEnd))
-	IconPaste    = ui.MustParseSVG([]byte(svgWrapStart + pathPaste + svgWrapEnd))
-	IconUndo     = ui.MustParseSVG([]byte(svgWrapStart + pathUndo + svgWrapEnd))
-	IconRedo     = ui.MustParseSVG([]byte(svgWrapStart + pathRedo + svgWrapEnd))
-	IconFind     = ui.MustParseSVG([]byte(svgWrapStart + pathFind + svgWrapEnd))
-	IconReplace  = ui.MustParseSVG([]byte(svgWrapStart + pathReplace + svgWrapEnd))
-	IconGoToLine = ui.MustParseSVG([]byte(svgWrapStart + pathGoToLine + svgWrapEnd))
-	IconWordWrap = ui.MustParseSVG([]byte(svgWrapStart + pathWordWrap + svgWrapEnd))
-	IconZoomIn   = ui.MustParseSVG([]byte(svgWrapStart + pathZoomIn + svgWrapEnd))
-	IconZoomOut  = ui.MustParseSVG([]byte(svgWrapStart + pathZoomOut + svgWrapEnd))
-	IconPreview  = ui.MustParseSVG([]byte(svgWrapStart + pathPreview + svgWrapEnd))
-	IconSettings = ui.MustParseSVG([]byte(svgWrapStart + pathSettings + svgWrapEnd))
+	IconNew       = ui.MustParseSVG([]byte(svgWrapStart + pathNew + svgWrapEnd))
+	IconOpen      = ui.MustParseSVG([]byte(svgWrapStart + pathOpen + svgWrapEnd))
+	IconSave      = ui.MustParseSVG([]byte(svgWrapStart + pathSave + svgWrapEnd))
+	IconSaveAll   = ui.MustParseSVG([]byte(svgWrapStart + pathSaveAll + svgWrapEnd))
+	IconClose     = ui.MustParseSVG([]byte(svgWrapStart + pathClose + svgWrapEnd))
+	IconCut       = ui.MustParseSVG([]byte(svgWrapStart + pathCut + svgWrapEnd))
+	IconCopy      = ui.MustParseSVG([]byte(svgWrapStart + pathCopy + svgWrapEnd))
+	IconPaste     = ui.MustParseSVG([]byte(svgWrapStart + pathPaste + svgWrapEnd))
+	IconUndo      = ui.MustParseSVG([]byte(svgWrapStart + pathUndo + svgWrapEnd))
+	IconRedo      = ui.MustParseSVG([]byte(svgWrapStart + pathRedo + svgWrapEnd))
+	IconFind      = ui.MustParseSVG([]byte(svgWrapStart + pathFind + svgWrapEnd))
+	IconReplace   = ui.MustParseSVG([]byte(svgWrapStart + pathReplace + svgWrapEnd))
+	IconGoToLine  = ui.MustParseSVG([]byte(svgWrapStart + pathGoToLine + svgWrapEnd))
+	IconWordWrap  = ui.MustParseSVG([]byte(svgWrapStart + pathWordWrap + svgWrapEnd))
+	IconZoomIn    = ui.MustParseSVG([]byte(svgWrapStart + pathZoomIn + svgWrapEnd))
+	IconZoomOut   = ui.MustParseSVG([]byte(svgWrapStart + pathZoomOut + svgWrapEnd))
+	IconCode      = ui.MustParseSVG([]byte(svgWrapStart + pathCode + svgWrapEnd))
+	IconSplitPane = ui.MustParseSVG([]byte(svgWrapStart + pathSplitPane + svgWrapEnd))
+	IconPreview   = ui.MustParseSVG([]byte(svgWrapStart + pathPreview + svgWrapEnd))
+	IconSettings  = ui.MustParseSVG([]byte(svgWrapStart + pathSettings + svgWrapEnd))
 )

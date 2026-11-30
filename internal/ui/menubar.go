@@ -204,19 +204,20 @@ func (u *UI) renderMenuBar(c *ui.Context, t *ui.Theme) {
 					u.activeMenu = ""
 					u.ToggleLineNumbers()
 				})
-				previewSplitLabel := "Markdown Preview (Split)"
-				if u.previewMode == PreviewSplit {
-					previewSplitLabel = "✓ Markdown Preview (Split)"
+				previewSupported := previewKindForDoc(u.app.ActiveDocument()) != PreviewKindNone
+				previewSplitLabel := "Preview (Split)"
+				if previewSupported && u.previewMode == PreviewSplit {
+					previewSplitLabel = "✓ Preview (Split)"
 				}
-				renderMenuItem(c, t, "md-preview-split", previewSplitLabel, u.keyRegistry.ShortcutString(keybind.ActionViewMarkdownPreview), false, func() {
+				renderMenuItem(c, t, "md-preview-split", previewSplitLabel, u.keyRegistry.ShortcutString(keybind.ActionViewMarkdownPreview), !previewSupported, func() {
 					u.activeMenu = ""
 					u.ToggleMarkdownPreview()
 				})
-				previewFullLabel := "Markdown Preview (Full)"
-				if u.previewMode == PreviewFull {
-					previewFullLabel = "✓ Markdown Preview (Full)"
+				previewFullLabel := "Preview (Full)"
+				if previewSupported && u.previewMode == PreviewFull {
+					previewFullLabel = "✓ Preview (Full)"
 				}
-				renderMenuItem(c, t, "md-preview-full", previewFullLabel, u.keyRegistry.ShortcutString(keybind.ActionViewMarkdownPreviewFull), false, func() {
+				renderMenuItem(c, t, "md-preview-full", previewFullLabel, u.keyRegistry.ShortcutString(keybind.ActionViewMarkdownPreviewFull), !previewSupported, func() {
 					u.activeMenu = ""
 					u.ToggleMarkdownPreviewFull()
 				})
@@ -260,6 +261,11 @@ func (u *UI) renderMenuBar(c *ui.Context, t *ui.Theme) {
 					lineEnding = fmt.Sprintf("Line Ending: %s", doc.LineEndingDesc())
 					encoding = fmt.Sprintf("Encoding: %s", doc.Encoding)
 				}
+				renderMenuItem(c, t, "format-doc", "Format Document", u.keyRegistry.ShortcutString(keybind.ActionDocFormat), !u.canFormatDocument(doc), func() {
+					u.activeMenu = ""
+					u.FormatActiveDocument()
+				})
+				renderMenuSeparator(c, t)
 				renderMenuItem(c, t, "conv-lf", "Convert to LF (Unix)", "", false, func() {
 					u.activeMenu = ""
 					if doc != nil {

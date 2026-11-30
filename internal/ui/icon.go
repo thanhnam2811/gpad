@@ -25,8 +25,14 @@ func GetAppIconSVG() []byte {
 	return appIconSVG
 }
 
-// aboutIcon is parsed once, never during rendering.
-var aboutIcon = ui.MustParseSVG(appIconSVG)
+// aboutIcon is decoded once from the 128px PNG (preserving SVG gradients/rim), never during rendering.
+var aboutIcon = func() *ui.Bitmap {
+	bmp, err := ui.DecodeBitmap(appIconPNG)
+	if err != nil {
+		panic(err)
+	}
+	return bmp
+}()
 
 // EnsureDesktopEntry explicitly installs the per-user launcher and icon assets.
 func EnsureDesktopEntry(binaryPath string) error {

@@ -1,12 +1,34 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <title>Gopad++</title>
-  <desc>A cyan G and two mint plus signs on a rounded slate tile.</desc>
+  <desc>A golden-ratio geometric cyan G and two mint plus signs on a squircle slate tile.</desc>
   <!-- Original Gopad++ artwork, MIT; see LICENSE and BRANDING.md. -->
-  <rect x="8" y="12" width="112" height="112" rx="26" fill="#0b121b"/>
-  <rect x="8" y="4" width="112" height="112" rx="26" fill="#192633"/>
-  <path d="M34 4h60a26 26 0 0 1 26 26v30H8V30A26 26 0 0 1 34 4Z" fill="#213140"/>
-  <path d="M68 34H52C37 34 28 45 28 61s9 28 24 28h16V65H53"
-        fill="none" stroke="#38c9e8" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M77 64h14m-7-7v14m14-7h14m-7-7v14"
-        fill="none" stroke="#72e0b1" stroke-width="5" stroke-linecap="round"/>
+  <defs>
+    <linearGradient id="tile-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#243749"/>
+      <stop offset="55%" stop-color="#1b2937"/>
+      <stop offset="100%" stop-color="#15202c"/>
+    </linearGradient>
+    <linearGradient id="tile-rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#486985" stop-opacity="0.72"/>
+      <stop offset="40%" stop-color="#2c4257" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#0b121b" stop-opacity="0.1"/>
+    </linearGradient>
+  </defs>
+  <path d="M40.00 14.00 H88.00 C111.68 14.00 120.00 22.32 120.00 46.00 V90.00 C120.00 113.68 111.68 122.00 88.00 122.00 H40.00 C16.32 122.00 8.00 113.68 8.00 90.00 V46.00 C8.00 22.32 16.32 14.00 40.00 14.00 Z" fill="#0b121b"/>
+  <path d="M40.00 6.00 H88.00 C111.68 6.00 120.00 14.32 120.00 38.00 V82.00 C120.00 105.68 111.68 114.00 88.00 114.00 H40.00 C16.32 114.00 8.00 105.68 8.00 82.00 V38.00 C8.00 14.32 16.32 6.00 40.00 6.00 Z" fill="url(#tile-bg)"/>
+  <path d="M40.00 7.00 H88.00 C110.94 7.00 119.00 15.06 119.00 38.00 V82.00 C119.00 104.94 110.94 113.00 88.00 113.00 H40.00 C17.06 113.00 9.00 104.94 9.00 82.00 V38.00 C9.00 15.06 17.06 7.00 40.00 7.00 Z" fill="none" stroke="url(#tile-rim)" stroke-width="2"/>
+  <path d="M44 29 H60 A4 4 0 0 1 64 33 V36.5 A4 4 0 0 1 60 40.5 H44.5 C36 40.5 31 46.5 31 59 C31 71.5 36 77.5 44.5 77.5 H52 V65 H45 A4 4 0 0 1 41 61 V58 A4 4 0 0 1 45 54 H60 A4 4 0 0 1 64 58 V85 A4 4 0 0 1 60 89 H44 C28 89 19 77.5 19 59 C19 40.5 28 29 44 29 Z" fill="#0b121b" fill-opacity="0.45" transform="translate(0 2.5)"/>
+  <g fill="#0b121b" fill-opacity="0.45" transform="translate(0 2.5)">
+    <rect x="70" y="55.75" width="16.5" height="6.5" rx="3.25"/>
+    <rect x="75" y="50.75" width="6.5" height="16.5" rx="3.25"/>
+    <rect x="92.5" y="55.75" width="16.5" height="6.5" rx="3.25"/>
+    <rect x="97.5" y="50.75" width="6.5" height="16.5" rx="3.25"/>
+  </g>
+  <path d="M44 29 H60 A4 4 0 0 1 64 33 V36.5 A4 4 0 0 1 60 40.5 H44.5 C36 40.5 31 46.5 31 59 C31 71.5 36 77.5 44.5 77.5 H52 V65 H45 A4 4 0 0 1 41 61 V58 A4 4 0 0 1 45 54 H60 A4 4 0 0 1 64 58 V85 A4 4 0 0 1 60 89 H44 C28 89 19 77.5 19 59 C19 40.5 28 29 44 29 Z" fill="#38c9e8"/>
+  <g fill="#72e0b1">
+    <rect x="70" y="55.75" width="16.5" height="6.5" rx="3.25"/>
+    <rect x="75" y="50.75" width="6.5" height="16.5" rx="3.25"/>
+    <rect x="92.5" y="55.75" width="16.5" height="6.5" rx="3.25"/>
+    <rect x="97.5" y="50.75" width="6.5" height="16.5" rx="3.25"/>
+  </g>
 </svg>

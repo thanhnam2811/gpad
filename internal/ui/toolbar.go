@@ -118,25 +118,6 @@ func (u *UI) renderToolbar(c *ui.Context, t *ui.Theme) {
 			u.ZoomOut()
 		})
 
-		previewActive := u.previewMode != PreviewOff
-		previewBtn := ui.ButtonBase(c.Key("tb-preview")).Size(22, 22).Radius(3).Center().FocusRing(false)
-		previewBtn.Tooltip("Markdown Preview (Ctrl+Shift+V)")
-		if previewActive {
-			previewBtn.Background(t.SurfacePressed)
-		} else if previewBtn.Hovered() {
-			previewBtn.Background(t.SurfaceHover)
-		}
-		previewBtn.Children(func() {
-			color := t.TextMuted
-			if previewActive {
-				color = t.Accent
-			}
-			ui.Icon(c, IconPreview).Size(15, 15).TextColor(color)
-		})
-		if previewBtn.Clicked() {
-			u.ToggleMarkdownPreview()
-		}
-
 		u.renderToolbarSep(c, t)
 
 		u.renderToolBtn(c, t, "tb-settings", IconSettings, "Preferences (Ctrl+,)", func() {

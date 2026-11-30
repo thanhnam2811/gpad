@@ -13,6 +13,78 @@ import (
 
 const MaxRecentFiles = 15
 
+// PluginConfig configures an individual formatter or linter plugin.
+type PluginConfig struct {
+	Enabled bool     `json:"enabled"`
+	Path    string   `json:"path,omitempty"`
+	Args    []string `json:"args,omitempty"`
+}
+
+// LanguageToolingConfig binds a file extension to a formatter and linters.
+type LanguageToolingConfig struct {
+	Formatter    string   `json:"formatter"`
+	Linters      []string `json:"linters,omitempty"`
+	FormatOnSave bool     `json:"format_on_save"`
+}
+
+// ToolingSettings configures plugin-based formatting and linting.
+type ToolingSettings struct {
+	LintOnSave     bool                             `json:"lint_on_save"`
+	LintDebounceMs int                              `json:"lint_debounce_ms"`
+	FormatOnSave   bool                             `json:"format_on_save"`
+	Plugins        map[string]PluginConfig          `json:"plugins,omitempty"`
+	Languages      map[string]LanguageToolingConfig `json:"languages,omitempty"`
+}
+
+// DefaultToolingSettings returns default plugin and per-extension tooling bindings.
+func DefaultToolingSettings() ToolingSettings {
+	return ToolingSettings{
+		LintOnSave:     true,
+		LintDebounceMs: 250,
+		FormatOnSave:   false,
+		Plugins: map[string]PluginConfig{
+			"oxlint":      {Enabled: true},
+			"oxfmt":       {Enabled: true},
+			"gofmt":       {Enabled: true},
+			"json-native": {Enabled: true},
+		},
+		Languages: map[string]LanguageToolingConfig{
+			".js":   {Formatter: "oxfmt", Linters: []string{"oxlint"}},
+			".jsx":  {Formatter: "oxfmt", Linters: []string{"oxlint"}},
+			".ts":   {Formatter: "oxfmt", Linters: []string{"oxlint"}},
+			".tsx":  {Formatter: "oxfmt", Linters: []string{"oxlint"}},
+			".mjs":  {Formatter: "oxfmt", Linters: []string{"oxlint"}},
+			".cjs":  {Formatter: "oxfmt", Linters: []string{"oxlint"}},
+			".go":   {Formatter: "gofmt"},
+			".json": {Formatter: "json-native"},
+		},
+	}
+}
+
+// Clone returns a deep copy of ToolingSettings.
+func (t ToolingSettings) Clone() ToolingSettings {
+	out := t
+	if t.Plugins != nil {
+		out.Plugins = make(map[string]PluginConfig, len(t.Plugins))
+		for k, v := range t.Plugins {
+			if v.Args != nil {
+				v.Args = append([]string(nil), v.Args...)
+			}
+			out.Plugins[k] = v
+		}
+	}
+	if t.Languages != nil {
+		out.Languages = make(map[string]LanguageToolingConfig, len(t.Languages))
+		for k, v := range t.Languages {
+			if v.Linters != nil {
+				v.Linters = append([]string(nil), v.Linters...)
+			}
+			out.Languages[k] = v
+		}
+	}
+	return out
+}
+
 // Settings defines persistent user preferences for Gopad++.
 type Settings struct {
 	DefaultLineEnding  string            `json:"default_line_ending"`
@@ -30,6 +102,7 @@ type Settings struct {
 	CloseBehavior      string            `json:"close_behavior"`
 	Keybindings        map[string]string `json:"keybindings,omitempty"`
 	RecentFiles        []string          `json:"recent_files,omitempty"`
+	Tooling            ToolingSettings   `json:"tooling"`
 }
 
 // Defaults returns a fresh Settings struct populated with default values.
@@ -46,6 +119,7 @@ func Defaults() Settings {
 		FontSize:          13,
 		Theme:             "system",
 		CloseBehavior:     "hot_exit",
+		Tooling:           DefaultToolingSettings(),
 	}
 }
 
@@ -103,6 +177,28 @@ func (s *Settings) Sanitize() {
 	if len(s.RecentFiles) > MaxRecentFiles {
 		s.RecentFiles = append([]string(nil), s.RecentFiles[:MaxRecentFiles]...)
 	}
+	defTooling := DefaultToolingSettings()
+	if s.Tooling.LintDebounceMs <= 0 {
+		s.Tooling.LintDebounceMs = defTooling.LintDebounceMs
+	}
+	if s.Tooling.Plugins == nil {
+		s.Tooling.Plugins = defTooling.Plugins
+	} else {
+		for k, v := range defTooling.Plugins {
+			if _, exists := s.Tooling.Plugins[k]; !exists {
+				s.Tooling.Plugins[k] = v
+			}
+		}
+	}
+	if s.Tooling.Languages == nil {
+		s.Tooling.Languages = defTooling.Languages
+	} else {
+		for k, v := range defTooling.Languages {
+			if _, exists := s.Tooling.Languages[k]; !exists {
+				s.Tooling.Languages[k] = v
+			}
+		}
+	}
 }
 
 func (s Settings) clone() Settings {
@@ -116,6 +212,7 @@ func (s Settings) clone() Settings {
 	if s.RecentFiles != nil {
 		out.RecentFiles = append([]string(nil), s.RecentFiles...)
 	}
+	out.Tooling = s.Tooling.Clone()
 	return out
 }
 

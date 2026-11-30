@@ -121,6 +121,39 @@ func (u *UI) renderSettingsModal(c *ui.Context, t *ui.Theme) {
 					u.updateSettings(func(s *settings.Settings) { s.EnsureFinalNewline = !s.EnsureFinalNewline })
 				})
 			})
+			renderSettingOptionRow(c, t, "Format & Lint", func() {
+				renderSegBtn(c, t, "sett-lint-save", "Lint on Save", cfg.Tooling.LintOnSave, func() {
+					u.updateSettings(func(s *settings.Settings) { s.Tooling.LintOnSave = !s.Tooling.LintOnSave })
+				})
+				renderSegBtn(c, t, "sett-oxlint", "oxlint", cfg.Tooling.Plugins["oxlint"].Enabled, func() {
+					u.updateSettings(func(s *settings.Settings) {
+						p := s.Tooling.Plugins["oxlint"]
+						p.Enabled = !p.Enabled
+						s.Tooling.Plugins["oxlint"] = p
+					})
+				})
+				renderSegBtn(c, t, "sett-oxfmt", "oxfmt", cfg.Tooling.Plugins["oxfmt"].Enabled, func() {
+					u.updateSettings(func(s *settings.Settings) {
+						p := s.Tooling.Plugins["oxfmt"]
+						p.Enabled = !p.Enabled
+						s.Tooling.Plugins["oxfmt"] = p
+					})
+				})
+				renderSegBtn(c, t, "sett-gofmt", "gofmt", cfg.Tooling.Plugins["gofmt"].Enabled, func() {
+					u.updateSettings(func(s *settings.Settings) {
+						p := s.Tooling.Plugins["gofmt"]
+						p.Enabled = !p.Enabled
+						s.Tooling.Plugins["gofmt"] = p
+					})
+				})
+				renderSegBtn(c, t, "sett-jsonfmt", "JSON", cfg.Tooling.Plugins["json-native"].Enabled, func() {
+					u.updateSettings(func(s *settings.Settings) {
+						p := s.Tooling.Plugins["json-native"]
+						p.Enabled = !p.Enabled
+						s.Tooling.Plugins["json-native"] = p
+					})
+				})
+			})
 
 			renderMenuSeparator(c, t)
 			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {

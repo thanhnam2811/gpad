@@ -70,10 +70,15 @@ type UI struct {
 	// In-Window Confirm Close Modal
 	confirmClose ConfirmCloseState
 
-	// Markdown Preview state
+	// File Preview state (Markdown, SVG, HTML, CSV/TSV, JSON)
+	hostWin         *mygo.Window
 	previewMode     PreviewMode
 	previewSplitPct float32
 	mdCache         markdownPreviewCache
+	svgCache        svgPreviewCache
+	htmlCache       htmlPreviewCache
+	csvCache        csvPreviewCache
+	jsonCache       jsonPreviewCache
 
 	// Command Palette state
 	palette paletteState
@@ -88,6 +93,9 @@ type UI struct {
 
 	// In-Window About Modal
 	aboutOpen bool
+
+	// Plugin-based Format & Lint state
+	tooling toolingState
 }
 
 type tabDragItem struct {
@@ -103,6 +111,7 @@ func NewUI(a *app.App) *UI {
 		fontSize:        13,
 		previewSplitPct: 50,
 		onQuit:          func() { mygo.App.Quit() },
+		tooling:         newToolingState(),
 	}
 
 	cfg := u.currentSettings()
@@ -239,6 +248,11 @@ func (u *UI) SetQuitHandler(fn func()) {
 		return
 	}
 	u.onQuit = fn
+}
+
+// SetHostWindow attaches the native window so HTML preview can lazily create a WebView.
+func (u *UI) SetHostWindow(w *mygo.Window) {
+	u.hostWin = w
 }
 
 func (u *UI) triggerQuit() {
@@ -746,7 +760,12 @@ func (u *UI) Render(c *ui.Context) {
 	if u.shortcutAction(c, keybind.ActionAppPreferences) {
 		u.settingsOpen = !u.settingsOpen
 	}
+	if u.shortcutAction(c, keybind.ActionDocFormat) {
+		u.FormatActiveDocument()
+	}
 
+	u.applyPendingTooling()
+	u.triggerLintIfNeeded(u.app.ActiveDocument(), u.currentSettings())
 	u.applyPendingJump()
 
 	// Main container - 0px margins, occupies full window
@@ -1570,6 +1589,9 @@ func (u *UI) renderStatusBar(c *ui.Context, t *ui.Theme) {
 		renderStatusBtn(c, t, "sb-wrap", wrapStatus, func() {
 			u.ToggleWordWrap()
 		})
+		if errs, warns, hasLinter := u.activeDiagnosticStatus(doc, u.currentSettings()); hasLinter {
+			ui.Text(c, fmt.Sprintf("|  ✕ %d  ⚠ %d", errs, warns)).FontSize(11).TextColor(t.TextMuted)
+		}
 		ui.Text(c, fmt.Sprintf("|  Latency: %d µs", latUs)).FontSize(11).TextColor(t.TextMuted)
 	})
 }
