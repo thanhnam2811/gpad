@@ -526,7 +526,11 @@ func (ed *editor) scrollMax() float64 {
 	if ed.o.scrollPastEnd {
 		return max(0, total-float64(ed.view.lineHeight))
 	}
-	return max(0, total-float64(ed.viewH))
+	extra := float64(ed.o.topPad)
+	if !ed.o.noScrollbar && !ed.o.fitContent && !ed.view.wrap && ed.view.maxLine > ed.r.W-ed.textX-scrollbarWidth {
+		extra += float64(scrollbarWidth)
+	}
+	return max(0, total+extra-float64(ed.viewH))
 }
 
 // setScroll scrolls to y, keeping the place by its line.

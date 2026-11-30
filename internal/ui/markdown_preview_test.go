@@ -111,3 +111,50 @@ func TestMarkdownPreviewLargeVirtualized(t *testing.T) {
 		t.Fatalf("expected first heading rendered in virtualized preview")
 	}
 }
+
+func TestMarkdownPreviewViewportFitsAboveStatusBar(t *testing.T) {
+	var b strings.Builder
+	for i := 0; i < 120; i++ {
+		b.WriteString("## Section ")
+		b.WriteString(strings.Repeat("word ", 12))
+		b.WriteString("\n\n")
+	}
+	b.WriteString("## Final End Heading\n")
+
+	application := newTestApp(t)
+	application.NewTab("long.md", b.String())
+	gui := NewUI(application)
+	tester := ui.NewTester(gui.Render, 960, 680)
+
+	checkMode := func(name string) {
+		t.Helper()
+		tester.Frame()
+		statusBox, ok := tester.Find("Wrap: Off")
+		if !ok {
+			t.Fatalf("%s: expected status bar 'Wrap: Off' to be rendered", name)
+		}
+		if statusBox.Y < 650 || statusBox.Y+statusBox.H > 680 {
+			t.Fatalf("%s: status bar out of 680px window bounds: box=%+v", name, statusBox)
+		}
+	}
+
+	checkMode("PreviewOff")
+
+	gui.ToggleMarkdownPreview() // PreviewSplit
+	checkMode("PreviewSplit")
+
+	// Scroll the markdown preview pane (right half) to the very bottom.
+	for i := 0; i < 40; i++ {
+		tester.Scroll(720, 300, 0, 500)
+	}
+	endBox, ok := tester.Find("Final End Heading")
+	if !ok {
+		t.Fatalf("PreviewSplit: expected 'Final End Heading' after scrolling to bottom")
+	}
+	if endBox.Y+endBox.H > 660 {
+		t.Fatalf("PreviewSplit: 'Final End Heading' clipped below editor/status boundary (Y+H=%v > 660): %+v", endBox.Y+endBox.H, endBox)
+	}
+
+	gui.ToggleMarkdownPreviewFull() // PreviewFull
+	checkMode("PreviewFull")
+}

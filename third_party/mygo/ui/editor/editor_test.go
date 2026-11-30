@@ -489,3 +489,29 @@ func TestCodeEditorMultiClick(t *testing.T) {
 	ct.tt.Frame()
 	ct.want("[select customers from orders\n]x")
 }
+
+func TestEditorScrollMaxAccountsForTopPadding(t *testing.T) {
+	var b strings.Builder
+	for i := 0; i < 60; i++ {
+		b.WriteString("line\n")
+	}
+	st := &State{
+		Buffer:          NewBuffer(b.String()),
+		TopPadding:      8,
+		NoScrollPastEnd: true,
+	}
+	tt := ui.NewTester(func(c *ui.Context) {
+		View(c, st).Fill().AutoFocus()
+	}, 400, 200)
+	tt.Frame()
+
+	ed := &st.ed
+	ed.setScroll(1e9)
+	tt.Frame()
+
+	lastBottom := float64(ed.o.topPad) + ed.view.heights.total() - ed.scrollY
+	if lastBottom > float64(ed.viewH)+0.5 {
+		t.Fatalf("last line bottom (%v) clipped past editor viewH (%v): topPad=%v total=%v scrollY=%v",
+			lastBottom, ed.viewH, ed.o.topPad, ed.view.heights.total(), ed.scrollY)
+	}
+}

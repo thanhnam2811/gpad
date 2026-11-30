@@ -78,6 +78,14 @@ type UI struct {
 	// Command Palette state
 	palette paletteState
 
+	quickOpen   quickOpenState
+	pendingJump documentJump
+
+	diskComparison  diskComparisonState
+	diskWorker      *diskComparisonWorker
+	folderSearch    folderSearchState
+	workspacePicker workspacePickerState
+
 	// In-Window About Modal
 	aboutOpen bool
 }
@@ -647,6 +655,12 @@ func (u *UI) Render(c *ui.Context) {
 	if u.shortcutAction(c, keybind.ActionFileOpen) {
 		u.openFileDialog()
 	}
+	if u.shortcutAction(c, keybind.ActionFileQuickOpen) {
+		u.OpenQuickOpen()
+	}
+	if u.shortcutAction(c, keybind.ActionFileWorkspaces) {
+		u.OpenWorkspaces()
+	}
 	if u.shortcutAction(c, keybind.ActionFileSaveAs) {
 		u.saveFileDialog(true)
 	}
@@ -686,6 +700,9 @@ func (u *UI) Render(c *ui.Context) {
 	}
 	if u.shortcutAction(c, keybind.ActionSearchFind) {
 		u.OpenFind()
+	}
+	if u.shortcutAction(c, keybind.ActionSearchFindInFolder) {
+		u.OpenFolderSearch()
 	}
 	if u.shortcutAction(c, keybind.ActionSearchReplace) {
 		u.OpenFindReplace()
@@ -729,6 +746,8 @@ func (u *UI) Render(c *ui.Context) {
 	if u.shortcutAction(c, keybind.ActionAppPreferences) {
 		u.settingsOpen = !u.settingsOpen
 	}
+
+	u.applyPendingJump()
 
 	// Main container - 0px margins, occupies full window
 	mainCol := ui.Column(c).Fill().Padding(0).Gap(0)
@@ -955,6 +974,10 @@ func (u *UI) Render(c *ui.Context) {
 
 	u.renderSettingsModal(c, t)
 	u.renderCommandPalette(c, t)
+	u.renderQuickOpen(c, t)
+	u.renderDiskComparison(c, t)
+	u.renderFolderSearch(c, t)
+	u.renderWorkspaces(c, t)
 }
 
 func renderAboutDetailRow(c *ui.Context, t *ui.Theme, label, val string) {
@@ -1329,14 +1352,14 @@ func (u *UI) jumpToMatch(doc *buffer.Document, m search.Match) {
 func (u *UI) renderEditor(c *ui.Context) {
 	doc := u.app.ActiveDocument()
 	if doc == nil {
-		ui.Column(c).Fill().Center().Children(func() {
+		ui.Column(c).FillWidth().Grow(1).Center().Children(func() {
 			ui.Text(c, "No document open")
 		})
 		return
 	}
 
 	if doc.IsLoading() {
-		ui.Column(c).Fill().Center().Children(func() {
+		ui.Column(c).FillWidth().Grow(1).Center().Children(func() {
 			sizeMB := float64(doc.LoadingSize) / (1024 * 1024)
 			loadingText := fmt.Sprintf("Loading \"%s\" (%.1f MB)... Please wait", doc.Title, sizeMB)
 			ui.Text(c, loadingText).FontSize(13).TextColor(c.Theme().TextMuted)
@@ -1345,11 +1368,11 @@ func (u *UI) renderEditor(c *ui.Context) {
 	}
 
 	if err := doc.LoadingError(); err != nil {
-		ui.Column(c).Fill().Center().Children(func() { ui.Text(c, "Unable to load file: "+err.Error()).FontSize(13).TextColor(c.Theme().TextMuted) })
+		ui.Column(c).FillWidth().Grow(1).Center().Children(func() { ui.Text(c, "Unable to load file: "+err.Error()).FontSize(13).TextColor(c.Theme().TextMuted) })
 		return
 	}
 	if doc.State == nil {
-		ui.Column(c).Fill().Center().Children(func() {
+		ui.Column(c).FillWidth().Grow(1).Center().Children(func() {
 			ui.Text(c, "No document open")
 		})
 		return
@@ -1362,6 +1385,17 @@ func (u *UI) renderEditor(c *ui.Context) {
 		ui.Row(c.Key("ext-change-bar")).FillWidth().Height(24).Background(t.Surface).Border(1, t.Warning).Padding(2, 8).Gap(8).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 			ui.Text(c, "File changed on disk").FontSize(11).TextColor(t.Text)
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				compareBtn := ui.ButtonBase(c.Key("ext-compare-btn")).Height(18).Padding(1, 8).Radius(3).Border(1, t.Border).FocusRing(false)
+				if compareBtn.Hovered() {
+					compareBtn.Background(t.SurfaceHover)
+				}
+				compareBtn.Children(func() {
+					ui.Text(c, "Compare").FontSize(10).TextColor(t.Text)
+				})
+				if compareBtn.Clicked() {
+					u.compareWithDisk(doc)
+				}
+
 				reloadBtn := ui.ButtonBase(c.Key("ext-reload-btn")).Height(18).Padding(1, 8).Radius(3).Background(t.Accent).FocusRing(false)
 				reloadBtn.Children(func() {
 					ui.Text(c, "Reload").FontSize(10).FontWeight(600).TextColor(ui.RGB(255, 255, 255))

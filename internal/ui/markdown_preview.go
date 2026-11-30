@@ -149,11 +149,11 @@ func (u *UI) renderEditorWithPreview(c *ui.Context, t *ui.Theme, doc *buffer.Doc
 			editor.View(c, doc.State).Fill()
 		}, func() {
 			u.renderMarkdownPane(c, t, doc)
-		}).Fill()
+		}).FillWidth().Grow(1)
 	case PreviewFull:
 		u.renderMarkdownPane(c, t, doc)
 	default:
-		editor.View(c, doc.State).Fill()
+		editor.View(c, doc.State).FillWidth().Grow(1)
 	}
 }
 
@@ -164,9 +164,9 @@ func (u *UI) renderMarkdownPane(c *ui.Context, t *ui.Theme, doc *buffer.Document
 	if len(chunks) > 0 {
 		ui.List(c.Key("md-list-"+doc.ID), &u.mdCache.listState, len(chunks), func(i int) {
 			markdown.View(c, chunks[i], opts).FillWidth()
-		}).Fill().Background(t.Background).Padding(12, 16).Gap(12)
+		}).FillWidth().Grow(1).Background(t.Background).Padding(12, 16).Gap(12)
 	} else {
-		ui.Scroll(c.Key("md-scroll-"+doc.ID)).Fill().Background(t.Background).Padding(12, 16).Children(func() {
+		ui.Scroll(c.Key("md-scroll-"+doc.ID)).FillWidth().Grow(1).Background(t.Background).Padding(12, 16).Children(func() {
 			markdown.View(c, src, opts).FillWidth()
 		})
 	}
